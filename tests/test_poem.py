@@ -173,19 +173,21 @@ def test_import_cli_script_with_temp_db(
     monkeypatch.setattr(import_script, "init_db", lambda: init_db(test_engine))
     monkeypatch.setattr(import_script, "SessionLocal", TestingSession)
 
+    total = len(_load_sample_poems())
+
     rc1 = import_script.main(["--file", "data/poems.json"])
     assert rc1 == 0
     out1 = capsys.readouterr().out
-    assert "inserted=10" in out1
+    assert f"inserted={total}" in out1
 
     rc2 = import_script.main(["--file", "data/poems.json"])
     assert rc2 == 0
     out2 = capsys.readouterr().out
-    assert "skipped=10" in out2
+    assert f"skipped={total}" in out2
 
     rc3 = import_script.main(["--file", "data/poems.json", "--update"])
     assert rc3 == 0
     out3 = capsys.readouterr().out
-    assert "updated=10" in out3
+    assert f"updated={total}" in out3
 
     test_engine.dispose()

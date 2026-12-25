@@ -1,0 +1,28 @@
+[Unit]
+Description=Poetry Agent (FastAPI + Feishu Long-Connection Bot + APScheduler)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=poetry
+Group=poetry
+WorkingDirectory=/opt/poetry-agent
+EnvironmentFile=/opt/poetry-agent/.env
+# IMPORTANT: Keep --workers 1 so APScheduler and Feishu WebSocket run as a single instance.
+# Bind to 127.0.0.1 by default; use a reverse proxy (e.g., Nginx/Caddy) if external HTTPS is needed.
+ExecStart=/opt/poetry-agent/.venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8000 --workers 1
+Restart=always
+RestartSec=5
+TimeoutStopSec=20
+StandardOutput=journal
+StandardError=journal
+
+# Security hardening
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ReadWritePaths=/opt/poetry-agent/data /opt/poetry-agent/logs /opt/poetry-agent/backups
+
+[Install]
+WantedBy=multi-user.target

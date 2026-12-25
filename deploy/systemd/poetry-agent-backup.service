@@ -1,0 +1,10 @@
+[Unit]
+Description=Poetry Agent SQLite Online Hot Backup
+
+[Service]
+Type=oneshot
+User=poetry
+Group=poetry
+WorkingDirectory=/opt/poetry-agent
+EnvironmentFile=/opt/poetry-agent/.env
+ExecStart=/opt/poetry-agent/.venv/bin/python scripts/backup_db.py --output-dir /opt/poetry-agent/backups --keep-count 14

@@ -31,6 +31,10 @@ data/*.lock
 logs/*.log
 logs/*.log.*
 
+# Backups
+backups/
+*.bak
+
 # macOS / IDE
 .DS_Store
 .vscode/
