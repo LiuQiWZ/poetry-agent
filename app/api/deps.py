@@ -3,10 +3,13 @@
 import hmac
 
 from fastapi import Depends, Header, Query
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 from app.core.config import Settings, get_settings
 from app.core.constants import DEFAULT_TEST_USER_OPEN_ID
 from app.core.exceptions import UnauthorizedError
+
+_bearer_scheme = HTTPBearer(auto_error=False)
 
 
 def resolve_user_open_id(
@@ -19,7 +22,7 @@ def resolve_user_open_id(
 
 
 def require_admin_token(
-    authorization: str | None = Header(default=None, alias="Authorization"),
+    credentials: HTTPAuthorizationCredentials | None = Depends(_bearer_scheme),
     settings: Settings = Depends(get_settings),
 ) -> None:
     """Enforce Bearer token authentication on administrative endpoints."""
@@ -27,9 +30,9 @@ def require_admin_token(
     if not configured:
         raise UnauthorizedError("Admin API token is not configured")
 
-    if not authorization or not authorization.startswith("Bearer "):
-        raise UnauthorizedError("Missing or malformed Bearer token")
+    if credentials is None or credentials.scheme.lower() != "bearer":
+        raise UnauthorizedError("Missing or malformed authorization credentials")
 
-    provided = authorization.removeprefix("Bearer ").strip()
+    provided = credentials.credentials.strip()
     if not hmac.compare_digest(provided, configured):
         raise UnauthorizedError("Invalid admin token")

@@ -49,6 +49,8 @@ class Settings(BaseSettings):
     daily_push_time: str = DEFAULT_DAILY_PUSH_TIME
     daily_push_enabled: bool = True
     daily_push_max_retries: int = Field(default=3, ge=0, le=10)
+    scheduler_enabled: bool = True
+    scheduler_lock_file: str = "data/.scheduler.lock"
 
     log_level: str = "INFO"
     log_file: str = DEFAULT_LOG_FILE

@@ -14,6 +14,7 @@ from app.core.logger import get_logger, setup_logging
 from app.database.connection import engine
 from app.database.init_db import init_db
 from app.integrations.feishu.event_handler import FeishuLongConnectionRunner
+from app.scheduler.scheduler import DailyPushScheduler
 
 logger = get_logger(__name__)
 
@@ -21,12 +22,17 @@ logger = get_logger(__name__)
 def _build_lifespan(settings: Settings):
     @asynccontextmanager
     async def lifespan(application: FastAPI) -> AsyncIterator[None]:
-        """Initialize logging, DB, and Feishu bot on startup; clean up on shutdown."""
+        """Initialize logging, DB, Feishu bot, and scheduler on startup; clean up on shutdown."""
         setup_logging(settings)
         init_db()
         feishu_runner = FeishuLongConnectionRunner(settings=settings)
         application.state.feishu_runner = feishu_runner
         feishu_runner.start()
+
+        scheduler = DailyPushScheduler(settings=settings)
+        application.state.scheduler = scheduler
+        scheduler.start(run_recovery=True)
+
         logger.info(
             "Poetry Agent started (env=%s, timezone=%s)",
             settings.app_env,
@@ -35,6 +41,7 @@ def _build_lifespan(settings: Settings):
         try:
             yield
         finally:
+            scheduler.stop()
             feishu_runner.stop()
             engine.dispose()
             logger.info("Poetry Agent shut down cleanly")

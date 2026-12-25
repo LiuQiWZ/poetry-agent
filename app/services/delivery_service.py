@@ -1,0 +1,341 @@
+"""Idempotent daily poem delivery service with retry limits, timeout safety, and recovery."""
+
+from dataclasses import dataclass, field
+from datetime import datetime
+from zoneinfo import ZoneInfo
+
+from sqlalchemy.orm import Session
+
+from app.core.config import Settings, get_settings
+from app.core.exceptions import ResourceNotFoundError
+from app.core.logger import get_logger
+from app.database.base import utc_now
+from app.integrations.feishu.client import FeishuClient, FeishuSendResult
+from app.integrations.feishu.message_builder import (
+    build_daily_poem_card,
+    build_daily_poem_fallback_text,
+)
+from app.models.delivery import DeliveryRecord
+from app.models.user import User
+from app.repositories.delivery_repository import DeliveryRepository
+from app.repositories.learning_repository import LearningRepository
+from app.repositories.poem_repository import PoemRepository
+from app.repositories.user_repository import UserRepository
+
+logger = get_logger(__name__)
+
+
+@dataclass(slots=True)
+class DeliveryUserOutcome:
+    """Outcome of attempting daily delivery for one user."""
+
+    feishu_open_id: str
+    status: str  # SENT | SKIPPED | FAILED | UNCERTAIN
+    reason: str = ""
+    poem_id: int | None = None
+    sequence_no: int | None = None
+    delivery_id: int | None = None
+
+
+@dataclass(slots=True)
+class DeliveryBatchSummary:
+    """Aggregated outcome across all eligible users in a scan or trigger."""
+
+    checked_users: int = 0
+    sent: int = 0
+    skipped: int = 0
+    failed: int = 0
+    uncertain: int = 0
+    outcomes: list[DeliveryUserOutcome] = field(default_factory=list)
+
+
+class DeliveryService:
+    """Orchestrates daily Rich poem pushes, idempotency, retries, and startup recovery."""
+
+    def __init__(
+        self,
+        *,
+        feishu_client: FeishuClient | None = None,
+        settings: Settings | None = None,
+        user_repo: UserRepository | None = None,
+        poem_repo: PoemRepository | None = None,
+        delivery_repo: DeliveryRepository | None = None,
+        learning_repo: LearningRepository | None = None,
+    ) -> None:
+        self.settings = settings or get_settings()
+        self.feishu_client = feishu_client or FeishuClient(settings=self.settings)
+        self.user_repo = user_repo or UserRepository()
+        self.poem_repo = poem_repo or PoemRepository()
+        self.delivery_repo = delivery_repo or DeliveryRepository()
+        self.learning_repo = learning_repo or LearningRepository()
+
+    def deliver_daily_poem_for_user(
+        self,
+        db: Session,
+        user: User,
+        *,
+        now_utc: datetime | None = None,
+        force: bool = False,
+    ) -> DeliveryUserOutcome:
+        """Idempotently push today's poem to one user and advance sequence only on success."""
+        current_utc = now_utc or utc_now()
+        user_tz = ZoneInfo(user.timezone or self.settings.app_timezone)
+        local_dt = current_utc.astimezone(user_tz)
+        scheduled_date = local_dt.date()
+
+        if not force and local_dt.strftime("%H:%M") < user.push_time:
+            return DeliveryUserOutcome(
+                feishu_open_id=user.feishu_open_id,
+                status="SKIPPED",
+                reason="NOT_DUE",
+            )
+
+        existing = self.delivery_repo.get_by_user_and_date(db, user.id, scheduled_date)
+        if existing is not None:
+            if existing.status == "SUCCESS":
+                return DeliveryUserOutcome(
+                    feishu_open_id=user.feishu_open_id,
+                    status="SKIPPED",
+                    reason="ALREADY_SENT",
+                    poem_id=existing.poem_id,
+                    delivery_id=existing.id,
+                )
+            if existing.status == "UNCERTAIN" and not force:
+                logger.warning(
+                    "Delivery uncertain for user=%s date=%s; awaiting manual verification",
+                    user.feishu_open_id,
+                    scheduled_date,
+                )
+                return DeliveryUserOutcome(
+                    feishu_open_id=user.feishu_open_id,
+                    status="SKIPPED",
+                    reason="UNCERTAIN_NEEDS_CHECK",
+                    poem_id=existing.poem_id,
+                    delivery_id=existing.id,
+                )
+            if (
+                existing.status == "FAILED"
+                and existing.retry_count >= self.settings.daily_push_max_retries
+                and not force
+            ):
+                logger.warning(
+                    "Max retries reached for user=%s date=%s (retries=%s)",
+                    user.feishu_open_id,
+                    scheduled_date,
+                    existing.retry_count,
+                )
+                return DeliveryUserOutcome(
+                    feishu_open_id=user.feishu_open_id,
+                    status="SKIPPED",
+                    reason="MAX_RETRIES_EXCEEDED",
+                    poem_id=existing.poem_id,
+                    delivery_id=existing.id,
+                )
+
+        poem = (
+            self.poem_repo.get_by_id(db, existing.poem_id)
+            if existing is not None
+            else self.poem_repo.get_next_active_from_sequence(db, user.next_sequence_no)
+        )
+        if poem is None:
+            return DeliveryUserOutcome(
+                feishu_open_id=user.feishu_open_id,
+                status="SKIPPED",
+                reason="NO_MORE_POEMS",
+            )
+
+        delivery, _ = self.delivery_repo.create_pending_or_get(
+            db,
+            user_id=user.id,
+            poem_id=poem.id,
+            scheduled_date=scheduled_date,
+        )
+        delivery.status = "PENDING"
+        db.commit()
+
+        card_json = build_daily_poem_card(poem)
+        fallback_text = build_daily_poem_fallback_text(poem)
+        send_res = self.feishu_client.send_card(
+            user.feishu_open_id,
+            card_json,
+            fallback_text=fallback_text,
+        )
+
+        if send_res.success:
+            delivery.status = "SUCCESS"
+            delivery.push_time = current_utc
+            delivery.error_message = None
+            self.learning_repo.create_or_get(
+                db,
+                user_id=user.id,
+                poem_id=poem.id,
+                study_date=scheduled_date,
+                study_status="PUSHED",
+            )
+            self.user_repo.update_progress(
+                db,
+                user,
+                current_poem_id=poem.id,
+                next_sequence_no=poem.sequence_no + 1,
+            )
+            db.commit()
+            logger.info(
+                "Daily poem delivered: user=%s poem_id=%s seq=%s date=%s",
+                user.feishu_open_id,
+                poem.id,
+                poem.sequence_no,
+                scheduled_date,
+            )
+            return DeliveryUserOutcome(
+                feishu_open_id=user.feishu_open_id,
+                status="SENT",
+                reason="OK",
+                poem_id=poem.id,
+                sequence_no=poem.sequence_no,
+                delivery_id=delivery.id,
+            )
+
+        delivery.retry_count += 1
+        delivery.error_message = (send_res.error_message or "Unknown send failure")[:1000]
+        if send_res.is_timeout:
+            delivery.status = "UNCERTAIN"
+            db.commit()
+            logger.warning(
+                "Daily poem delivery timed out (UNCERTAIN): user=%s poem_id=%s seq=%s",
+                user.feishu_open_id,
+                poem.id,
+                poem.sequence_no,
+            )
+            return DeliveryUserOutcome(
+                feishu_open_id=user.feishu_open_id,
+                status="UNCERTAIN",
+                reason="TIMEOUT_UNCERTAIN",
+                poem_id=poem.id,
+                sequence_no=poem.sequence_no,
+                delivery_id=delivery.id,
+            )
+
+        delivery.status = "FAILED"
+        db.commit()
+        logger.error(
+            "Daily poem delivery failed: user=%s poem_id=%s retries=%s err=%s",
+            user.feishu_open_id,
+            poem.id,
+            delivery.retry_count,
+            delivery.error_message,
+        )
+        return DeliveryUserOutcome(
+            feishu_open_id=user.feishu_open_id,
+            status="FAILED",
+            reason="SEND_FAILED",
+            poem_id=poem.id,
+            sequence_no=poem.sequence_no,
+            delivery_id=delivery.id,
+        )
+
+    def run_scheduled_scan(
+        self,
+        db: Session,
+        *,
+        now_utc: datetime | None = None,
+        target_open_id: str | None = None,
+        force: bool = False,
+    ) -> DeliveryBatchSummary:
+        """Scan enabled users (or a single target user) and deliver due daily poems."""
+        summary = DeliveryBatchSummary()
+        if not self.settings.daily_push_enabled and not force:
+            return summary
+
+        if target_open_id:
+            user = self.user_repo.get_by_open_id(db, target_open_id)
+            if user is None:
+                raise ResourceNotFoundError(
+                    "User not found", detail={"feishu_open_id": target_open_id}
+                )
+            users = [user] if (user.push_enabled or force) else []
+        else:
+            users = self.user_repo.list_push_enabled_users(db)
+
+        summary.checked_users = len(users)
+        for user in users:
+            try:
+                outcome = self.deliver_daily_poem_for_user(
+                    db, user, now_utc=now_utc, force=force
+                )
+            except Exception as exc:
+                db.rollback()
+                logger.exception(
+                    "Unexpected error delivering daily poem for user=%s: %s",
+                    user.feishu_open_id,
+                    exc,
+                )
+                outcome = DeliveryUserOutcome(
+                    feishu_open_id=user.feishu_open_id,
+                    status="FAILED",
+                    reason="UNEXPECTED_ERROR",
+                )
+
+            summary.outcomes.append(outcome)
+            if outcome.status == "SENT":
+                summary.sent += 1
+            elif outcome.status == "SKIPPED":
+                summary.skipped += 1
+            elif outcome.status == "UNCERTAIN":
+                summary.uncertain += 1
+            else:
+                summary.failed += 1
+
+        return summary
+
+    def recover_pending_tasks(
+        self, db: Session, *, now_utc: datetime | None = None
+    ) -> DeliveryBatchSummary:
+        """On startup, recover today's due/pending/retryable deliveries (at most 1 poem/user)."""
+        return self.run_scheduled_scan(db, now_utc=now_utc, force=False)
+
+    def send_test_push(
+        self,
+        db: Session,
+        *,
+        feishu_open_id: str,
+        sequence_no: int | None = None,
+    ) -> tuple[FeishuSendResult, int]:
+        """Send a one-off Rich test push without creating delivery_record or advancing progress."""
+        poem = (
+            self.poem_repo.get_by_sequence_no(db, sequence_no)
+            if sequence_no is not None
+            else self.poem_repo.get_next_active_from_sequence(db, 1)
+        )
+        if poem is None:
+            raise ResourceNotFoundError(
+                "Poem not found for test push",
+                detail={"sequence_no": sequence_no or 1},
+            )
+
+        card_json = build_daily_poem_card(poem)
+        fallback_text = build_daily_poem_fallback_text(poem)
+        result = self.feishu_client.send_card(
+            feishu_open_id,
+            card_json,
+            fallback_text=fallback_text,
+        )
+        return result, poem.sequence_no
+
+    def list_recent_deliveries(
+        self,
+        db: Session,
+        *,
+        limit: int = 50,
+        status: str | None = None,
+        feishu_open_id: str | None = None,
+    ) -> list[DeliveryRecord]:
+        """Fetch recent delivery records for admin inspection."""
+        user_id = None
+        if feishu_open_id:
+            user = self.user_repo.get_by_open_id(db, feishu_open_id)
+            if user is None:
+                return []
+            user_id = user.id
+        return self.delivery_repo.list_recent(
+            db, limit=limit, user_id=user_id, status=status
+        )

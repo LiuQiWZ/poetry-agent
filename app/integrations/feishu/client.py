@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from typing import Any
 
 import lark_oapi as lark
+import requests
 from lark_oapi.api.im.v1 import CreateMessageRequest, CreateMessageRequestBody
 
 from app.core.config import Settings, get_settings
@@ -24,6 +25,7 @@ class FeishuSendResult:
     success: bool
     message_id: str | None = None
     error_message: str | None = None
+    is_timeout: bool = False
 
 
 class FeishuClient:
@@ -94,13 +96,19 @@ class FeishuClient:
             response = client.im.v1.message.create(request)
         except Exception as exc:
             err_msg = self._sanitize(str(exc))
+            is_timeout = isinstance(
+                exc, (TimeoutError, requests.exceptions.Timeout)
+            ) or "timed out" in err_msg.lower()
             logger.error(
-                "Feishu send_message exception (receive_id=%s msg_type=%s): %s",
+                "Feishu send_message exception (receive_id=%s msg_type=%s timeout=%s): %s",
                 receive_id,
                 msg_type,
+                is_timeout,
                 err_msg,
             )
-            return FeishuSendResult(success=False, error_message=err_msg)
+            return FeishuSendResult(
+                success=False, error_message=err_msg, is_timeout=is_timeout
+            )
 
         if not response.success():
             err_msg = self._sanitize(f"code={response.code} msg={response.msg}")
@@ -155,6 +163,12 @@ class FeishuClient:
             receive_id_type="open_id",
         )
         if res.success or not fallback_text:
+            return res
+        if res.is_timeout:
+            logger.warning(
+                "Feishu card send timed out for open_id=%s; skipping fallback to avoid duplicate delivery",
+                open_id,
+            )
             return res
 
         logger.warning(

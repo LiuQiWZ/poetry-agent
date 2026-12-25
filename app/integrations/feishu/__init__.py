@@ -6,6 +6,8 @@ from app.integrations.feishu.event_handler import (
     FeishuLongConnectionRunner,
 )
 from app.integrations.feishu.message_builder import (
+    build_daily_poem_card,
+    build_daily_poem_fallback_text,
     build_text_content,
     extract_text_from_event_content,
     split_text_chunks,
@@ -16,6 +18,8 @@ __all__ = [
     "FeishuEventHandler",
     "FeishuLongConnectionRunner",
     "FeishuSendResult",
+    "build_daily_poem_card",
+    "build_daily_poem_fallback_text",
     "build_text_content",
     "extract_text_from_event_content",
     "split_text_chunks",

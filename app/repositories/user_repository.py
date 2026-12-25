@@ -50,6 +50,11 @@ class UserRepository:
         db.flush()
         return user, True
 
+    def list_push_enabled_users(self, db: Session) -> list[User]:
+        """Return all users who have daily poem push enabled."""
+        stmt = select(User).where(User.push_enabled.is_(True)).order_by(User.id.asc())
+        return list(db.scalars(stmt).all())
+
     def update_progress(
         self,
         db: Session,

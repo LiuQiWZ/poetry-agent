@@ -25,6 +25,7 @@ env/
 *.sqlite3
 data/*.db
 data/*.db-*
+data/*.lock
 
 # Logs
 logs/*.log
