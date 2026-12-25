@@ -9,6 +9,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 from app.core.constants import (
     DEFAULT_DAILY_PUSH_TIME,
     DEFAULT_LOG_FILE,
+    DEFAULT_REVIEW_INTERVALS_DAYS,
     DEFAULT_TIMEZONE,
     SUPPORTED_LOG_LEVELS,
 )
@@ -52,6 +53,9 @@ class Settings(BaseSettings):
     scheduler_enabled: bool = True
     scheduler_lock_file: str = "data/.scheduler.lock"
 
+    review_intervals_days: tuple[int, ...] = DEFAULT_REVIEW_INTERVALS_DAYS
+    review_wrong_interval_days: int = Field(default=1, ge=1, le=7)
+
     log_level: str = "INFO"
     log_file: str = DEFAULT_LOG_FILE
 
@@ -64,6 +68,21 @@ class Settings(BaseSettings):
         except ZoneInfoNotFoundError as exc:
             raise ValueError(f"Invalid timezone: {value}") from exc
         return value
+
+    @field_validator("review_intervals_days", mode="before")
+    @classmethod
+    def parse_review_intervals(cls, value: object) -> tuple[int, ...]:
+        """Parse comma-separated review day intervals or sequence into positive ints."""
+        if isinstance(value, str):
+            parts = [p.strip() for p in value.split(",") if p.strip()]
+            parsed = tuple(int(p) for p in parts)
+        elif isinstance(value, (list, tuple)):
+            parsed = tuple(int(v) for v in value)
+        else:
+            raise ValueError("review_intervals_days must be a sequence or comma-separated string")
+        if not parsed or any(d < 1 for d in parsed):
+            raise ValueError("All review intervals must be >= 1 day")
+        return parsed
 
     @field_validator("log_level")
     @classmethod

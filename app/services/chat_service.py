@@ -154,6 +154,7 @@ class ChatService:
             forced_intent="QUIZ",
             task_hint=task_hint,
             poem_id_override=poem_id,
+            quiz_type=quiz_type,
         )
         return ChatResponse(
             feishu_open_id=feishu_open_id,

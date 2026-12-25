@@ -18,6 +18,7 @@ from app.integrations.llm.base import (
 from app.integrations.llm.deepseek import DeepSeekClient
 from app.models.poem import Poem
 from app.models.user import User
+from app.services.review_service import ReviewService
 
 logger = get_logger(__name__)
 
@@ -48,10 +49,12 @@ class PoetryAgent:
         llm_client: BaseLLMClient | None = None,
         context_manager: ContextManager | None = None,
         intent_router: IntentRouter | None = None,
+        review_service: ReviewService | None = None,
     ) -> None:
         self.llm_client = llm_client or DeepSeekClient()
         self.context_manager = context_manager or ContextManager()
         self.intent_router = intent_router or IntentRouter()
+        self.review_service = review_service or ReviewService(llm_client=self.llm_client)
 
     def _handle_deterministic(
         self,
@@ -70,6 +73,7 @@ class PoetryAgent:
 
         if route.intent == "SWITCH_POEM":
             title = route.params.get("title", "").strip()
+            self.review_service.quiz_repo.cancel_active_for_user(db, user.id)
             res = executor.get_poem_by_title(title=title, switch_context=True)
             if not res.get("found"):
                 current = self.context_manager.resolve_current_poem(db, user)
@@ -84,6 +88,23 @@ class PoetryAgent:
                 f"现在可以围绕《{switched_poem.title}》继续提问，比如“解释第一句”或“赏析这首诗”。",
                 switched_poem,
             )
+
+        if route.intent in ("QUIZ", "TODAY_QUIZ"):
+            quiz = self.review_service.start_quiz(
+                db,
+                feishu_open_id=user.feishu_open_id,
+                quiz_type=route.params.get("quiz_type"),
+                use_today_mainline=(route.intent == "TODAY_QUIZ"),
+            )
+            poem = self.context_manager.poem_repo.get_by_id(db, quiz.poem_id)
+            return quiz.question_text, poem
+
+        if route.intent == "CANCEL_QUIZ":
+            cancelled = self.review_service.quiz_repo.cancel_active_for_user(db, user.id)
+            current = self.context_manager.resolve_current_poem(db, user)
+            if cancelled:
+                return "已退出当前背诵测试，可以随时继续提问或再发送“考考我”。", current
+            return "当前没有进行中的背诵测试。", current
 
         if route.intent == "PREVIEW_NEXT":
             next_poem = self.context_manager.poem_repo.get_next_active_from_sequence(
@@ -101,28 +122,38 @@ class PoetryAgent:
 
         if route.intent == "PROGRESS":
             progress = executor.get_learning_progress()
+            reviews = self.review_service.get_review_items(
+                db, feishu_open_id=user.feishu_open_id, due_only=False
+            )
+            _, total_poems = self.context_manager.poem_repo.list_poems(
+                db, skip=0, limit=1, active_only=True
+            )
             current = self.context_manager.resolve_current_poem(db, user)
             push_text = "已开启" if progress["push_enabled"] else "已暂停"
+            due_count = sum(1 for r in reviews if r["is_due"])
             return (
                 f"【我的学习进度】\n"
                 f"- 当前学习诗词：{progress['current_poem_title'] or '暂无'}\n"
-                f"- 主线下一首序号：第 {progress['next_sequence_no']} 首\n"
+                f"- 主线下一首序号：第 {progress['next_sequence_no']} 首（题库共 {total_poems} 首）\n"
                 f"- 已学习/接触：{progress['studied_count']} 首\n"
                 f"- 已完成：{progress['completed_count']} 首\n"
                 f"- 已背诵：{progress['memorized_count']} 首\n"
+                f"- 待复习：{len(reviews)} 首（其中今日已到期：{due_count} 首）\n"
                 f"- 每日推送状态：{push_text}",
                 current,
             )
 
         if route.intent == "REVIEW_LIST":
-            reviews = executor.get_review_list()
+            review_items = self.review_service.get_review_items(
+                db, feishu_open_id=user.feishu_open_id, due_only=False
+            )
             current = self.context_manager.resolve_current_poem(db, user)
-            if reviews["count"] == 0:
+            if not review_items:
                 return "当前暂无待复习诗词。", current
-            lines = [
-                f"- 《{item['title']}》（计划复习日期：{item['review_date']}）"
-                for item in reviews["items"]
-            ]
+            lines = []
+            for item in review_items:
+                due_tag = "【今日到期】" if item["is_due"] else f"计划日期：{item['review_date']}"
+                lines.append(f"- 《{item['title']}》（{item['author']} · {due_tag}）")
             return "【待复习诗词列表】\n" + "\n".join(lines), current
 
         if route.intent == "PAUSE_PUSH":
@@ -209,8 +240,9 @@ class PoetryAgent:
         forced_intent: str | None = None,
         task_hint: str = "",
         poem_id_override: int | None = None,
+        quiz_type: str | None = None,
     ) -> AgentReply:
-        """Process one user turn with isolated context, routing, and persistence."""
+        """Process one user turn with isolated context, routing, quiz grading, and persistence."""
         try:
             user = self.context_manager.get_or_create_user(db, feishu_open_id)
             if poem_id_override is not None:
@@ -218,39 +250,58 @@ class PoetryAgent:
                     db, poem_id_override
                 )
                 if poem_override is not None:
+                    self.review_service.quiz_repo.cancel_active_for_user(db, user.id)
                     self.context_manager.user_repo.update_progress(
                         db, user, current_poem_id=poem_override.id
                     )
 
-            route = (
-                RouteResult(intent=forced_intent, handler_type="llm")
-                if forced_intent
-                else self.intent_router.route(message)
-            )
+            if forced_intent == "QUIZ":
+                route = RouteResult(
+                    intent="QUIZ",
+                    handler_type="deterministic",
+                    params={"quiz_type": quiz_type} if quiz_type else {},
+                )
+            elif forced_intent:
+                route = RouteResult(intent=forced_intent, handler_type="llm")
+            else:
+                route = self.intent_router.route(message)
 
             used_llm = False
             model_used = ""
 
             if route.handler_type == "deterministic":
                 reply_text, active_poem = self._handle_deterministic(db, user, route)
+                if route.intent == "QUIZ" and quiz_type == "meaning":
+                    used_llm = False
             else:
-                used_llm = True
-                try:
-                    reply_text, active_poem, model_used = self._run_llm_loop(
-                        db,
-                        user,
-                        message,
-                        task_hint=task_hint,
+                active_quiz = self.review_service.quiz_repo.get_active_by_user(db, user.id)
+                if active_quiz is not None and not forced_intent:
+                    grade_res = self.review_service.submit_quiz_answer(
+                        db, feishu_open_id=feishu_open_id, answer=message
                     )
-                except (LLMTimeoutError, LLMClientError) as exc:
-                    logger.warning(
-                        "LLM call failed for user=%s intent=%s: %s",
-                        feishu_open_id,
-                        route.intent,
-                        exc,
+                    reply_text = grade_res.feedback
+                    active_poem = self.context_manager.poem_repo.get_by_id(
+                        db, grade_res.poem_id
                     )
-                    active_poem = self.context_manager.resolve_current_poem(db, user)
-                    reply_text = FALLBACK_LLM_ERROR_REPLY
+                    route = RouteResult(intent="QUIZ_ANSWER", handler_type="deterministic")
+                else:
+                    used_llm = True
+                    try:
+                        reply_text, active_poem, model_used = self._run_llm_loop(
+                            db,
+                            user,
+                            message,
+                            task_hint=task_hint,
+                        )
+                    except (LLMTimeoutError, LLMClientError) as exc:
+                        logger.warning(
+                            "LLM call failed for user=%s intent=%s: %s",
+                            feishu_open_id,
+                            route.intent,
+                            exc,
+                        )
+                        active_poem = self.context_manager.resolve_current_poem(db, user)
+                        reply_text = FALLBACK_LLM_ERROR_REPLY
 
             self.context_manager.save_turn(
                 db,

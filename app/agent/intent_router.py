@@ -35,6 +35,21 @@ class IntentRouter:
     _REVIEW_PATTERNS = frozenset({"复习列表", "待复习", "待复习列表"})
     _PAUSE_PATTERNS = frozenset({"暂停推送", "关闭推送"})
     _RESUME_PATTERNS = frozenset({"恢复推送", "开启推送"})
+    _CANCEL_QUIZ_PATTERNS = frozenset({"退出测试", "取消测试", "结束测试", "不考了"})
+    _TODAY_QUIZ_KEYWORDS = ("今日背诵", "今天背诵")
+    _QUIZ_KEYWORDS = ("考考我", "背诵测试", "诗句填空", "上下句接龙", "全文默写", "出题", "默写")
+
+    @staticmethod
+    def _extract_quiz_mode(text: str) -> dict[str, str]:
+        if "填空" in text:
+            return {"quiz_type": "FILL_BLANK"}
+        if "接龙" in text:
+            return {"quiz_type": "RELAY"}
+        if "默写" in text:
+            return {"quiz_type": "FULL_DICTATION"}
+        if any(kw in text for kw in ("诗意", "理解", "问答")):
+            return {"quiz_type": "MEANING"}
+        return {}
 
     def route(self, message: str) -> RouteResult:
         """Classify user message into a deterministic command or an LLM teaching intent."""
@@ -59,6 +74,9 @@ class IntentRouter:
         if normalized in self._RESUME_PATTERNS:
             return RouteResult(intent="RESUME_PUSH", handler_type="deterministic")
 
+        if normalized in self._CANCEL_QUIZ_PATTERNS:
+            return RouteResult(intent="CANCEL_QUIZ", handler_type="deterministic")
+
         match = self._SWITCH_BRACKET_RE.match(cleaned) or self._SWITCH_PLAIN_RE.match(cleaned)
         if match:
             title = match.group(1).strip()
@@ -69,9 +87,21 @@ class IntentRouter:
                     params={"title": title},
                 )
 
+        if any(kw in normalized for kw in self._TODAY_QUIZ_KEYWORDS):
+            return RouteResult(
+                intent="TODAY_QUIZ",
+                handler_type="deterministic",
+                params=self._extract_quiz_mode(normalized),
+            )
+
+        if any(kw in normalized for kw in self._QUIZ_KEYWORDS):
+            return RouteResult(
+                intent="QUIZ",
+                handler_type="deterministic",
+                params=self._extract_quiz_mode(normalized),
+            )
+
         # Natural-language / LLM teaching intents
-        if any(kw in normalized for kw in ("考考我", "今日背诵", "背诵测试", "出题", "默写")):
-            return RouteResult(intent="QUIZ", handler_type="llm")
 
         if any(kw in normalized for kw in ("赏析", "为什么", "表达技巧", "意象", "写作特点")):
             return RouteResult(intent="APPRECIATE", handler_type="llm")
