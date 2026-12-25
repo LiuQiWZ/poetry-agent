@@ -1,0 +1,86 @@
+"""Application settings loaded from environment variables."""
+
+from functools import lru_cache
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+from pydantic import Field, field_validator
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+from app.core.constants import (
+    DEFAULT_DAILY_PUSH_TIME,
+    DEFAULT_LOG_FILE,
+    DEFAULT_TIMEZONE,
+    SUPPORTED_LOG_LEVELS,
+)
+
+
+class Settings(BaseSettings):
+    """Typed runtime settings backed by environment variables and .env."""
+
+    model_config = SettingsConfigDict(
+        env_file=".env",
+        env_file_encoding="utf-8",
+        extra="ignore",
+        case_sensitive=False,
+    )
+
+    app_name: str = "poetry-agent"
+    app_env: str = "dev"
+    app_debug: bool = False
+    app_timezone: str = DEFAULT_TIMEZONE
+
+    database_url: str = "sqlite:///./data/poetry_agent.db"
+    admin_api_token: str = ""
+
+    deepseek_api_key: str = ""
+    deepseek_base_url: str = "https://api.deepseek.com"
+    deepseek_model: str = ""
+    llm_timeout_seconds: int = Field(default=30, ge=1, le=300)
+
+    feishu_app_id: str = ""
+    feishu_app_secret: str = ""
+    feishu_verification_token: str = ""
+    feishu_encrypt_key: str = ""
+
+    daily_push_time: str = DEFAULT_DAILY_PUSH_TIME
+    daily_push_enabled: bool = True
+    daily_push_max_retries: int = Field(default=3, ge=0, le=10)
+
+    log_level: str = "INFO"
+    log_file: str = DEFAULT_LOG_FILE
+
+    @field_validator("app_timezone")
+    @classmethod
+    def validate_timezone(cls, value: str) -> str:
+        """Ensure the configured timezone is a valid IANA timezone identifier."""
+        try:
+            ZoneInfo(value)
+        except ZoneInfoNotFoundError as exc:
+            raise ValueError(f"Invalid timezone: {value}") from exc
+        return value
+
+    @field_validator("log_level")
+    @classmethod
+    def validate_log_level(cls, value: str) -> str:
+        """Normalize and validate the log level string."""
+        normalized = value.upper()
+        if normalized not in SUPPORTED_LOG_LEVELS:
+            raise ValueError(f"Unsupported log level: {value}")
+        return normalized
+
+    def sensitive_values(self) -> tuple[str, ...]:
+        """Return non-empty secret values that must never appear in logs."""
+        candidates = (
+            self.admin_api_token,
+            self.deepseek_api_key,
+            self.feishu_app_secret,
+            self.feishu_verification_token,
+            self.feishu_encrypt_key,
+        )
+        return tuple(val for val in candidates if val)
+
+
+@lru_cache
+def get_settings() -> Settings:
+    """Return cached application settings instance."""
+    return Settings()
