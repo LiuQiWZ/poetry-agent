@@ -36,6 +36,9 @@ class Settings(BaseSettings):
     deepseek_base_url: str = "https://api.deepseek.com"
     deepseek_model: str = ""
     llm_timeout_seconds: int = Field(default=30, ge=1, le=300)
+    llm_temperature: float = Field(default=0.3, ge=0.0, le=2.0)
+    llm_max_tokens: int = Field(default=1200, ge=64, le=8192)
+    conversation_history_limit: int = Field(default=16, ge=2, le=40)
 
     feishu_app_id: str = ""
     feishu_app_secret: str = ""

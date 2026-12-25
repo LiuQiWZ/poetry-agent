@@ -1,13 +1,9 @@
 """HTTP endpoints for poem queries, sequential lookup, and admin import."""
 
-import hmac
-
-from fastapi import APIRouter, Depends, Header, Query
+from fastapi import APIRouter, Depends, Query
 from sqlalchemy.orm import Session
 
-from app.core.config import Settings, get_settings
-from app.core.constants import DEFAULT_TEST_USER_OPEN_ID
-from app.core.exceptions import UnauthorizedError
+from app.api.deps import require_admin_token, resolve_user_open_id
 from app.database.connection import get_db
 from app.schemas.poem import (
     PoemDetail,
@@ -20,34 +16,6 @@ from app.services.poem_service import PoemService
 
 router = APIRouter(prefix="/poems", tags=["poems"])
 _poem_service = PoemService()
-
-
-def _resolve_user_open_id(
-    x_user_open_id: str | None = Header(default=None, alias="X-User-Open-Id"),
-    feishu_open_id: str | None = Query(default=None),
-) -> str:
-    """Resolve user open_id from header or query param for user-isolated endpoints."""
-    candidate = (x_user_open_id or feishu_open_id or DEFAULT_TEST_USER_OPEN_ID).strip()
-    if not candidate:
-        return DEFAULT_TEST_USER_OPEN_ID
-    return candidate
-
-
-def _require_admin_token(
-    authorization: str | None = Header(default=None, alias="Authorization"),
-    settings: Settings = Depends(get_settings),
-) -> None:
-    """Enforce Bearer token authentication on administrative poem endpoints."""
-    configured = settings.admin_api_token.strip()
-    if not configured:
-        raise UnauthorizedError("Admin API token is not configured")
-
-    if not authorization or not authorization.startswith("Bearer "):
-        raise UnauthorizedError("Missing or malformed Bearer token")
-
-    provided = authorization.removeprefix("Bearer ").strip()
-    if not hmac.compare_digest(provided, configured):
-        raise UnauthorizedError("Invalid admin token")
 
 
 @router.get("", response_model=PoemListResponse, summary="List active poems in fixed order")
@@ -66,7 +34,7 @@ def list_poems(
 
 @router.get("/today", response_model=TodayPoemResponse, summary="Get user's current and next poem")
 def get_today_poem(
-    user_open_id: str = Depends(_resolve_user_open_id),
+    user_open_id: str = Depends(resolve_user_open_id),
     db: Session = Depends(get_db),
 ) -> TodayPoemResponse:
     """Return the user's current focus poem and next scheduled poem."""
@@ -98,7 +66,7 @@ def get_poem_detail(
 @router.post(
     "/import",
     response_model=PoemImportResponse,
-    dependencies=[Depends(_require_admin_token)],
+    dependencies=[Depends(require_admin_token)],
     summary="Batch import poems from JSON payload (admin)",
 )
 def import_poems(
