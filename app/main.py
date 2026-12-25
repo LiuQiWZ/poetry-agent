@@ -13,26 +13,33 @@ from app.core.exceptions import register_exception_handlers
 from app.core.logger import get_logger, setup_logging
 from app.database.connection import engine
 from app.database.init_db import init_db
+from app.integrations.feishu.event_handler import FeishuLongConnectionRunner
 
 logger = get_logger(__name__)
 
 
-@asynccontextmanager
-async def lifespan(_: FastAPI) -> AsyncIterator[None]:
-    """Initialize logging and database on startup; dispose connections on shutdown."""
-    settings = get_settings()
-    setup_logging(settings)
-    init_db()
-    logger.info(
-        "Poetry Agent started (env=%s, timezone=%s)",
-        settings.app_env,
-        settings.app_timezone,
-    )
-    try:
-        yield
-    finally:
-        engine.dispose()
-        logger.info("Poetry Agent shut down cleanly")
+def _build_lifespan(settings: Settings):
+    @asynccontextmanager
+    async def lifespan(application: FastAPI) -> AsyncIterator[None]:
+        """Initialize logging, DB, and Feishu bot on startup; clean up on shutdown."""
+        setup_logging(settings)
+        init_db()
+        feishu_runner = FeishuLongConnectionRunner(settings=settings)
+        application.state.feishu_runner = feishu_runner
+        feishu_runner.start()
+        logger.info(
+            "Poetry Agent started (env=%s, timezone=%s)",
+            settings.app_env,
+            settings.app_timezone,
+        )
+        try:
+            yield
+        finally:
+            feishu_runner.stop()
+            engine.dispose()
+            logger.info("Poetry Agent shut down cleanly")
+
+    return lifespan
 
 
 def create_app(custom_settings: Settings | None = None) -> FastAPI:
@@ -43,7 +50,7 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
         description="Personal AI Tang Poetry learning assistant",
         version="0.1.0",
         debug=settings.app_debug,
-        lifespan=lifespan,
+        lifespan=_build_lifespan(settings),
     )
     register_exception_handlers(application)
     application.include_router(api_router, prefix=API_V1_PREFIX)

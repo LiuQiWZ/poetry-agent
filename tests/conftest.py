@@ -30,6 +30,7 @@ def test_settings(tmp_path: Path, temp_db_url: str) -> Settings:
         app_timezone="Asia/Singapore",
         database_url=temp_db_url,
         admin_api_token="test-admin-token",
+        feishu_bot_enabled=False,
         log_file=str(tmp_path / "logs" / "test.log"),
         log_level="INFO",
     )

@@ -24,6 +24,7 @@ class UserRepository:
         db: Session,
         feishu_open_id: str,
         *,
+        feishu_union_id: str | None = None,
         nickname: str | None = None,
         timezone: str = DEFAULT_TIMEZONE,
         push_time: str = DEFAULT_DAILY_PUSH_TIME,
@@ -31,10 +32,14 @@ class UserRepository:
         """Return existing user or create a new user starting at sequence_no=1."""
         existing = self.get_by_open_id(db, feishu_open_id)
         if existing is not None:
+            if feishu_union_id and not existing.feishu_union_id:
+                existing.feishu_union_id = feishu_union_id
+                db.flush()
             return existing, False
 
         user = User(
             feishu_open_id=feishu_open_id,
+            feishu_union_id=feishu_union_id,
             nickname=nickname,
             next_sequence_no=1,
             timezone=timezone,

@@ -44,6 +44,7 @@ class Settings(BaseSettings):
     feishu_app_secret: str = ""
     feishu_verification_token: str = ""
     feishu_encrypt_key: str = ""
+    feishu_bot_enabled: bool = True
 
     daily_push_time: str = DEFAULT_DAILY_PUSH_TIME
     daily_push_enabled: bool = True
