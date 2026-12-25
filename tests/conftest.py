@@ -1,4 +1,4 @@
-"""Shared pytest fixtures for Stage 1 tests."""
+"""Shared pytest fixtures for Poetry Agent tests."""
 
 from collections.abc import Generator
 from pathlib import Path
@@ -29,9 +29,30 @@ def test_settings(tmp_path: Path, temp_db_url: str) -> Settings:
         app_debug=False,
         app_timezone="Asia/Singapore",
         database_url=temp_db_url,
+        admin_api_token="test-admin-token",
         log_file=str(tmp_path / "logs" / "test.log"),
         log_level="INFO",
     )
+
+
+@pytest.fixture
+def db_session(temp_db_url: str) -> Generator[Session, None, None]:
+    """Provide an isolated initialized SQLAlchemy Session per test."""
+    test_engine = create_db_engine(temp_db_url)
+    TestingSessionLocal = sessionmaker(
+        bind=test_engine,
+        autocommit=False,
+        autoflush=False,
+        expire_on_commit=False,
+    )
+    init_db(test_engine)
+
+    db = TestingSessionLocal()
+    try:
+        yield db
+    finally:
+        db.close()
+        test_engine.dispose()
 
 
 @pytest.fixture

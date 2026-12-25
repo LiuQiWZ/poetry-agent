@@ -2,6 +2,7 @@
 
 from sqlalchemy import Engine, text
 
+import app.models  # noqa: F401  # Register all ORM tables on Base.metadata
 from app.core.logger import get_logger, setup_logging
 from app.database.base import Base
 from app.database.connection import engine

@@ -55,6 +55,18 @@ class DatabaseError(AppException):
         )
 
 
+class UnauthorizedError(AppException):
+    """Raised when admin or protected endpoint credentials are missing or invalid."""
+
+    def __init__(self, message: str = "Unauthorized", detail: Any = None) -> None:
+        super().__init__(
+            message=message,
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            error_code="UNAUTHORIZED",
+            detail=detail,
+        )
+
+
 def build_error_response(
     *,
     status_code: int,
