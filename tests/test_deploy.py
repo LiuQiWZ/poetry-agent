@@ -146,3 +146,29 @@ def test_deploy_systemd_and_logrotate_configs() -> None:
     logrotate_cfg = Path("deploy/logrotate/poetry-agent").read_text(encoding="utf-8")
     assert "copytruncate" in logrotate_cfg
     assert "rotate 14" in logrotate_cfg
+
+
+def test_docker_deployment_files() -> None:
+    """Docker deployment files must preserve single-worker, loopback port, volumes, and seed."""
+    dockerfile = Path("Dockerfile").read_text(encoding="utf-8")
+    assert "FROM python:3.11-slim" in dockerfile
+    assert "TZ=Asia/Singapore" in dockerfile
+    assert "seed/poems.json" in dockerfile
+    assert "HEALTHCHECK" in dockerfile
+
+    compose = Path("docker-compose.yml").read_text(encoding="utf-8")
+    assert "127.0.0.1:8000:8000" in compose
+    assert "./data:/app/data" in compose
+    assert "./logs:/app/logs" in compose
+    assert "./backups:/app/backups" in compose
+    assert "env_file:" in compose
+
+    entrypoint = Path("deploy/docker/entrypoint.sh").read_text(encoding="utf-8")
+    assert "app.database.init_db" in entrypoint
+    assert "scripts/import_poems.py" in entrypoint
+    assert "--workers 1" in entrypoint
+
+    dockerignore = Path(".dockerignore").read_text(encoding="utf-8")
+    assert ".env" in dockerignore
+    assert "data/*.db" in dockerignore
+    assert ".venv/" in dockerignore

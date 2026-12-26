@@ -1,0 +1,21 @@
+services:
+  poetry-agent:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: poetry-agent
+    restart: unless-stopped
+    env_file:
+      - .env
+    ports:
+      # Bind only to host loopback so admin endpoints are not exposed directly to the public internet
+      - "127.0.0.1:8000:8000"
+    volumes:
+      - ./data:/app/data
+      - ./logs:/app/logs
+      - ./backups:/app/backups
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "5"
