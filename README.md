@@ -2,7 +2,7 @@
 
 个人 AI 唐诗学习智能体：通过飞书自建应用机器人每天 08:00（默认 `Asia/Singapore`）推送清·蘅塘退士通行本《唐诗三百首》（全本 320 首），并提供 AI 讲解、连续问答、四种背诵测试、学习统计与间隔复习。
 
-> 当前进度：**阶段一至阶段七完整 MVP 已就绪**，完整实施方案见 [PROJECT_PLAN.md](./PROJECT_PLAN.md)。
+> 当前进度：**阶段一至阶段七完整 MVP 已就绪**，完整实施方案见 [PROJECT_PLAN.md](./PROJECT_PLAN.md)，**面向 Java 开发者的源码与架构逐行精讲见 [docs/README.md](./docs/README.md)**。
 
 ---
 
@@ -133,8 +133,11 @@ DAILY_PUSH_ENABLED=true
 
 前提：服务器已安装 Docker 和 Docker Compose（`docker compose version` 有输出）。
 
-#### 1. 创建持久化数据目录
-（如果你希望继承本地 Mac 已经学过的记录，把 Mac 上的 `data/poetry_agent.db` 一并传到服务器 `data/` 目录即可；全新部署则直接建空目录，容器启动会自动建表并导入 320 首诗。）
+#### 1. 确认持久化数据目录（重点看清已有文件）
+- 仓库源码中**已经自带** `data/poems.json`（320 首《唐诗三百首》源数据）和 `logs/`，**保留即可，不要删除**；运行时生成的 `poetry_agent.db`、日志与备份文件不在 Git 中。
+- 下面 `mkdir -p` 命令只会补建缺失的目录（主要是 `backups/`），**不会覆盖或清空已有的 `data/poems.json`**：
+  - **全新部署**：直接运行下面命令后进入第 2 步，容器启动会自动在 `data/` 下建库并导入 320 首诗。
+  - **迁移本机进度**：把本地 Mac 上停服后的 `data/poetry_agent.db` 上传放到服务器 `data/` 目录即可。
 
 ```bash
 cd /opt/poetry-agent

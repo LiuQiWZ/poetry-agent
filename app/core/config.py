@@ -1,10 +1,12 @@
 """Application settings loaded from environment variables."""
 
 from functools import lru_cache
+import json
+from typing import Annotated
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import Field, field_validator
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 from app.core.constants import (
     DEFAULT_DAILY_PUSH_TIME,
@@ -53,7 +55,7 @@ class Settings(BaseSettings):
     scheduler_enabled: bool = True
     scheduler_lock_file: str = "data/.scheduler.lock"
 
-    review_intervals_days: tuple[int, ...] = DEFAULT_REVIEW_INTERVALS_DAYS
+    review_intervals_days: Annotated[tuple[int, ...], NoDecode] = DEFAULT_REVIEW_INTERVALS_DAYS
     review_wrong_interval_days: int = Field(default=1, ge=1, le=7)
 
     log_level: str = "INFO"
@@ -72,10 +74,17 @@ class Settings(BaseSettings):
     @field_validator("review_intervals_days", mode="before")
     @classmethod
     def parse_review_intervals(cls, value: object) -> tuple[int, ...]:
-        """Parse comma-separated review day intervals or sequence into positive ints."""
+        """Parse comma-separated review day intervals, JSON list, or sequence into positive ints."""
         if isinstance(value, str):
-            parts = [p.strip() for p in value.split(",") if p.strip()]
-            parsed = tuple(int(p) for p in parts)
+            stripped = value.strip()
+            if stripped.startswith("["):
+                loaded = json.loads(stripped)
+                if not isinstance(loaded, list):
+                    raise ValueError("review_intervals_days JSON value must be a list")
+                parsed = tuple(int(v) for v in loaded)
+            else:
+                parts = [p.strip() for p in stripped.split(",") if p.strip()]
+                parsed = tuple(int(p) for p in parts)
         elif isinstance(value, (list, tuple)):
             parsed = tuple(int(v) for v in value)
         else:

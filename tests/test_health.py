@@ -74,6 +74,26 @@ def test_settings_validation() -> None:
         Settings(_env_file=None, log_level="VERBOSE")
 
 
+def test_settings_parses_comma_separated_review_intervals_from_env(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Settings should parse REVIEW_INTERVALS_DAYS=1,3,7,15 from env and .env without JSON error."""
+    env_file = tmp_path / ".env"
+    env_file.write_text("REVIEW_INTERVALS_DAYS=1,3,7,15\n", encoding="utf-8")
+
+    monkeypatch.delenv("REVIEW_INTERVALS_DAYS", raising=False)
+    from_file = Settings(_env_file=env_file)
+    assert from_file.review_intervals_days == (1, 3, 7, 15)
+
+    monkeypatch.setenv("REVIEW_INTERVALS_DAYS", "2, 5, 10")
+    from_env = Settings(_env_file=None)
+    assert from_env.review_intervals_days == (2, 5, 10)
+
+    monkeypatch.setenv("REVIEW_INTERVALS_DAYS", "[1, 3, 7, 15]")
+    from_json_env = Settings(_env_file=None)
+    assert from_json_env.review_intervals_days == (1, 3, 7, 15)
+
+
 def test_logger_redacts_sensitive_values(tmp_path) -> None:
     """SensitiveDataFilter should redact configured secrets and token patterns."""
     log_file = tmp_path / "app.log"
