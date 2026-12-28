@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session
 
 from app.agent.prompt import format_poem_context
 from app.core.config import Settings, get_settings
-from app.core.constants import QUIZ_TYPES
+from app.core.constants import MIN_SM2_EASE_FACTOR, QUIZ_TYPES
 from app.core.exceptions import AppException, ResourceNotFoundError
 from app.core.logger import get_logger
 from app.integrations.llm.base import BaseLLMClient, LLMClientError, LLMMessage
@@ -501,6 +501,22 @@ class ReviewService:
             f"【译文参考】\n{poem.translation}"
         )
 
+    @staticmethod
+    def score_to_sm2_quality(score: int) -> int:
+        """Map 0-100 quiz score to SM-2 quality grade (0-5)."""
+        clamped = max(0, min(100, int(score)))
+        if clamped >= 95:
+            return 5
+        if clamped >= 80:
+            return 4
+        if clamped >= 60:
+            return 3
+        if clamped >= 40:
+            return 2
+        if clamped >= 20:
+            return 1
+        return 0
+
     def schedule_next_review(
         self,
         db: Session,
@@ -509,29 +525,68 @@ class ReviewService:
         poem_id: int,
         is_correct: bool,
         now_utc: datetime,
+        score: int | None = None,
     ) -> date:
-        """Schedule next spaced-repetition review; shorten interval when answered wrongly."""
+        """Schedule next spaced-repetition review using simplified SM-2 when score is given."""
         local_today = now_utc.astimezone(ZoneInfo(user.timezone)).date()
+        effective_score = score if score is not None else (100 if is_correct else 0)
 
         pending = self.review_repo.get_pending_for_user_and_poem(db, user.id, poem_id)
         if pending is not None:
             self.review_repo.complete(
                 db,
                 pending,
-                score=100 if is_correct else 0,
+                score=effective_score,
                 review_result="PASS" if is_correct else "FAIL",
                 completed_at=now_utc,
             )
 
         intervals = self.settings.review_intervals_days
-        if is_correct:
-            completed_count = self.review_repo.count_completed_for_poem(
-                db, user.id, poem_id
+        state = self.review_repo.get_or_create_state(db, user.id, poem_id)
+
+        if self.settings.review_sm2_enabled and score is not None:
+            q = self.score_to_sm2_quality(score)
+            if not is_correct and q >= 3:
+                q = 2
+            new_ef = max(
+                MIN_SM2_EASE_FACTOR,
+                state.ease_factor + (0.1 - (5 - q) * (0.08 + (5 - q) * 0.02)),
             )
-            idx = min(completed_count, len(intervals) - 1)
-            days = intervals[idx]
+            if not is_correct or q < 3:
+                new_reps = 0
+                days = self.settings.review_wrong_interval_days
+            else:
+                new_reps = state.repetitions + 1
+                if new_reps == 1:
+                    days = intervals[0]
+                elif new_reps == 2:
+                    days = intervals[1] if len(intervals) > 1 else 3
+                else:
+                    base_prev = max(
+                        state.interval_days,
+                        intervals[1] if len(intervals) > 1 else 3,
+                    )
+                    days = max(base_prev + 1, int(round(base_prev * new_ef)))
+
+            state.ease_factor = round(new_ef, 3)
+            state.repetitions = new_reps
+            state.interval_days = days
+            state.last_score = score
+            db.flush()
         else:
-            days = self.settings.review_wrong_interval_days
+            if is_correct:
+                completed_count = self.review_repo.count_completed_for_poem(
+                    db, user.id, poem_id
+                )
+                idx = min(completed_count, len(intervals) - 1)
+                days = intervals[idx]
+                state.repetitions += 1
+            else:
+                days = self.settings.review_wrong_interval_days
+                state.repetitions = 0
+            state.interval_days = days
+            state.last_score = effective_score
+            db.flush()
 
         next_date = local_today + timedelta(days=days)
         self.review_repo.create(
@@ -611,6 +666,7 @@ class ReviewService:
             poem_id=poem.id,
             is_correct=is_correct,
             now_utc=now_utc,
+            score=score,
         )
         db.commit()
 
@@ -650,16 +706,23 @@ class ReviewService:
             user.id,
             due_on_or_before=local_today if due_only else None,
         )
-        return [
-            {
-                "review_id": rec.id,
-                "poem_id": poem.id,
-                "sequence_no": poem.sequence_no,
-                "title": poem.title,
-                "author": poem.author,
-                "review_date": rec.review_date,
-                "review_status": rec.review_status,
-                "is_due": rec.review_date <= local_today,
-            }
-            for rec, poem in rows
-        ]
+        states_by_poem = self.review_repo.list_states_by_user(db, user.id)
+        items: list[dict] = []
+        for rec, poem in rows:
+            st = states_by_poem.get(poem.id)
+            items.append(
+                {
+                    "review_id": rec.id,
+                    "poem_id": poem.id,
+                    "sequence_no": poem.sequence_no,
+                    "title": poem.title,
+                    "author": poem.author,
+                    "review_date": rec.review_date,
+                    "review_status": rec.review_status,
+                    "is_due": rec.review_date <= local_today,
+                    "ease_factor": st.ease_factor if st else 2.5,
+                    "repetitions": st.repetitions if st else 0,
+                    "interval_days": st.interval_days if st else 1,
+                }
+            )
+        return items

@@ -14,6 +14,8 @@ from app.core.constants import (
     DEFAULT_LOG_FILE,
     DEFAULT_REVIEW_INTERVALS_DAYS,
     DEFAULT_TIMEZONE,
+    DEFAULT_TTS_CACHE_DIR,
+    DEFAULT_TTS_VOICE_ID,
     DEFAULT_WEEKLY_REPORT_TIME,
     DEFAULT_WEEKLY_REPORT_WEEKDAY,
     SUPPORTED_LOG_LEVELS,
@@ -62,11 +64,21 @@ class Settings(BaseSettings):
 
     review_intervals_days: Annotated[tuple[int, ...], NoDecode] = DEFAULT_REVIEW_INTERVALS_DAYS
     review_wrong_interval_days: int = Field(default=1, ge=1, le=7)
+    review_sm2_enabled: bool = True
 
     weekly_report_enabled: bool = True
     weekly_report_weekday: int = Field(default=DEFAULT_WEEKLY_REPORT_WEEKDAY, ge=0, le=6)
     weekly_report_time: str = DEFAULT_WEEKLY_REPORT_TIME
     weekly_report_max_retries: int = Field(default=3, ge=0, le=10)
+
+    tts_enabled: bool = True
+    tts_provider: str = "deepseek"
+    tts_api_key: str = ""
+    tts_base_url: str = ""
+    tts_voice_id: str = DEFAULT_TTS_VOICE_ID
+    tts_timeout_seconds: int = Field(default=30, ge=1, le=180)
+    tts_cache_dir: str = DEFAULT_TTS_CACHE_DIR
+    daily_push_with_audio: bool = False
 
     log_level: str = "INFO"
     log_file: str = DEFAULT_LOG_FILE
@@ -126,6 +138,7 @@ class Settings(BaseSettings):
         candidates = (
             self.admin_api_token,
             self.deepseek_api_key,
+            self.tts_api_key,
             self.feishu_app_secret,
             self.feishu_verification_token,
             self.feishu_encrypt_key,

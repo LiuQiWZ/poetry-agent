@@ -137,6 +137,41 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
             "parameters": {"type": "object", "properties": {}, "required": []},
         },
     },
+    {
+        "type": "function",
+        "function": {
+            "name": "search_poems_by_topic",
+            "description": "按诗人、体裁或题材关键词从知识库联合检索多首诗词（用于诗人专题、边塞诗专题等）。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "topic": {"type": "string", "description": "专题或题材关键词，如 李白、边塞、送别"},
+                    "author": {"type": "string", "description": "可选诗人姓名"},
+                    "category": {"type": "string", "description": "可选体裁，如 五言绝句"},
+                    "limit": {"type": "integer", "minimum": 1, "maximum": 20},
+                },
+                "required": [],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "compare_poems",
+            "description": "从知识库同时查询多首指定诗名的完整资料，用于跨篇目对比分析。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "titles": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "description": "要对比的诗名列表（不含书名号）",
+                    }
+                },
+                "required": ["titles"],
+            },
+        },
+    },
 ]
 
 
@@ -353,6 +388,40 @@ class ToolExecutor:
         ]
         return {"count": len(items), "items": items}
 
+    def search_poems_by_topic(
+        self,
+        topic: str = "",
+        author: str = "",
+        category: str = "",
+        limit: int = 10,
+    ) -> dict[str, Any]:
+        """Search multiple KB poems matching a poet, genre, or thematic topic."""
+        poems = self.poem_repo.search_poems(
+            self.db,
+            query=topic or None,
+            author=author or None,
+            category=category or None,
+            limit=limit,
+        )
+        return {
+            "found": bool(poems),
+            "topic": topic,
+            "author": author,
+            "category": category,
+            "count": len(poems),
+            "poems": [self._serialize_poem(p) for p in poems],
+        }
+
+    def compare_poems(self, titles: list[str]) -> dict[str, Any]:
+        """Fetch full KB data for multiple poem titles for side-by-side comparison."""
+        found, missing = self.poem_repo.get_by_titles(self.db, titles)
+        return {
+            "found": bool(found),
+            "matched_count": len(found),
+            "missing_titles": missing,
+            "poems": [self._serialize_poem(p) for p in found],
+        }
+
     def execute(self, tool_name: str, arguments_json: str) -> str:
         """Dispatch a tool call by name and return JSON-serialized output."""
         dispatch = {
@@ -366,6 +435,8 @@ class ToolExecutor:
             "save_learning_result": self.save_learning_result,
             "get_learning_progress": self.get_learning_progress,
             "get_review_list": self.get_review_list,
+            "search_poems_by_topic": self.search_poems_by_topic,
+            "compare_poems": self.compare_poems,
         }
         handler = dispatch.get(tool_name)
         if handler is None:

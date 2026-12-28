@@ -5,8 +5,10 @@ from datetime import date, datetime
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from app.core.constants import DEFAULT_SM2_EASE_FACTOR
 from app.models.poem import Poem
 from app.models.review import ReviewRecord
+from app.models.review_state import ReviewState
 
 
 class ReviewRepository:
@@ -99,3 +101,34 @@ class ReviewRepository:
         record.completed_at = completed_at
         db.flush()
         return record
+
+    def get_or_create_state(
+        self, db: Session, user_id: int, poem_id: int
+    ) -> ReviewState:
+        """Fetch or create per-user per-poem SM-2 ReviewState."""
+        stmt = select(ReviewState).where(
+            ReviewState.user_id == user_id,
+            ReviewState.poem_id == poem_id,
+        )
+        state = db.scalar(stmt)
+        if state is not None:
+            return state
+        state = ReviewState(
+            user_id=user_id,
+            poem_id=poem_id,
+            ease_factor=DEFAULT_SM2_EASE_FACTOR,
+            repetitions=0,
+            interval_days=0,
+            last_score=None,
+        )
+        db.add(state)
+        db.flush()
+        return state
+
+    def list_states_by_user(
+        self, db: Session, user_id: int
+    ) -> dict[int, ReviewState]:
+        """Return mapping of poem_id -> ReviewState for one user."""
+        stmt = select(ReviewState).where(ReviewState.user_id == user_id)
+        rows = list(db.scalars(stmt).all())
+        return {row.poem_id: row for row in rows}

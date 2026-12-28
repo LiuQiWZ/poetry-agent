@@ -1,10 +1,13 @@
 """HTTP endpoints for poem queries, sequential lookup, and admin import."""
 
 from fastapi import APIRouter, Depends, Query
+from fastapi.responses import Response
 from sqlalchemy.orm import Session
 
 from app.api.deps import require_admin_token, resolve_user_open_id
+from app.core.exceptions import AppException, ResourceNotFoundError
 from app.database.connection import get_db
+from app.integrations.tts.base import TTSClientError
 from app.schemas.poem import (
     PoemDetail,
     PoemImportRequest,
@@ -13,9 +16,15 @@ from app.schemas.poem import (
     TodayPoemResponse,
 )
 from app.services.poem_service import PoemService
+from app.services.tts_service import TTSService
 
 router = APIRouter(prefix="/poems", tags=["poems"])
 _poem_service = PoemService()
+
+
+def get_tts_service() -> TTSService:
+    """Provide TTSService instance (overridable in tests)."""
+    return TTSService()
 
 
 @router.get("", response_model=PoemListResponse, summary="List active poems in fixed order")
@@ -24,11 +33,12 @@ def list_poems(
     limit: int = Query(default=50, ge=1, le=200),
     category: str | None = Query(default=None),
     author: str | None = Query(default=None),
+    q: str | None = Query(default=None),
     db: Session = Depends(get_db),
 ) -> PoemListResponse:
     """Return paginated active poems ordered by sequence_no."""
     return _poem_service.list_poems(
-        db, skip=skip, limit=limit, category=category, author=author
+        db, skip=skip, limit=limit, category=category, author=author, q=q
     )
 
 
@@ -61,6 +71,41 @@ def get_poem_detail(
 ) -> PoemDetail:
     """Fetch a single poem by primary key ID."""
     return _poem_service.get_poem_detail(db, poem_id)
+
+
+@router.get("/{poem_id}/audio", summary="Synthesize or fetch cached recitation audio for a poem")
+def get_poem_audio(
+    poem_id: int,
+    voice_id: str | None = Query(default=None),
+    prefer_opus: bool = Query(default=True),
+    db: Session = Depends(get_db),
+    tts_service: TTSService = Depends(get_tts_service),
+) -> Response:
+    """Return OPUS (or WAV fallback) recitation audio generated from canonical KB text."""
+    poem = _poem_service.poem_repo.get_by_id(db, poem_id)
+    if poem is None:
+        raise ResourceNotFoundError("Poem not found", detail={"poem_id": poem_id})
+    try:
+        audio = tts_service.get_or_synthesize_poem_audio(
+            poem, voice_id=voice_id, prefer_opus=prefer_opus
+        )
+    except TTSClientError as exc:
+        raise AppException(
+            f"TTS synthesis failed: {exc}",
+            status_code=502,
+            error_code="TTS_SYNTHESIS_FAILED",
+        ) from exc
+
+    media_type = "audio/ogg" if audio.audio_format == "opus" else "audio/wav"
+    return Response(
+        content=audio.audio_bytes,
+        media_type=media_type,
+        headers={
+            "X-Poem-Id": str(poem.id),
+            "X-Audio-Format": audio.audio_format,
+            "X-Cache-Hit": "true" if audio.cache_hit else "false",
+        },
+    )
 
 
 @router.post(

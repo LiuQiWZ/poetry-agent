@@ -7,6 +7,7 @@ from app.models.poem import Poem
 from app.models.processed_event import ProcessedEvent
 from app.models.quiz_session import QuizSession
 from app.models.review import ReviewRecord
+from app.models.review_state import ReviewState
 from app.models.user import User
 from app.models.weekly_report import WeeklyReportRecord
 
@@ -18,6 +19,7 @@ __all__ = [
     "ProcessedEvent",
     "QuizSession",
     "ReviewRecord",
+    "ReviewState",
     "User",
     "WeeklyReportRecord",
 ]

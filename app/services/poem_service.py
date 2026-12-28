@@ -47,6 +47,7 @@ class PoemService:
         limit: int = 50,
         category: str | None = None,
         author: str | None = None,
+        q: str | None = None,
     ) -> PoemListResponse:
         """Return paginated active poems ordered by fixed sequence_no."""
         items, total = self.poem_repo.list_poems(
@@ -55,6 +56,7 @@ class PoemService:
             limit=limit,
             category=category,
             author=author,
+            q=q,
             active_only=True,
         )
         return PoemListResponse(

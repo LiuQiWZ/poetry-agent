@@ -22,6 +22,7 @@ from app.repositories.learning_repository import LearningRepository
 from app.repositories.poem_repository import PoemRepository
 from app.repositories.review_repository import ReviewRepository
 from app.repositories.user_repository import UserRepository
+from app.services.tts_service import TTSService
 
 logger = get_logger(__name__)
 
@@ -63,6 +64,7 @@ class DeliveryService:
         delivery_repo: DeliveryRepository | None = None,
         learning_repo: LearningRepository | None = None,
         review_repo: ReviewRepository | None = None,
+        tts_service: TTSService | None = None,
     ) -> None:
         self.settings = settings or get_settings()
         self.feishu_client = feishu_client or FeishuClient(settings=self.settings)
@@ -71,6 +73,7 @@ class DeliveryService:
         self.delivery_repo = delivery_repo or DeliveryRepository()
         self.learning_repo = learning_repo or LearningRepository()
         self.review_repo = review_repo or ReviewRepository()
+        self.tts_service = tts_service or TTSService(settings=self.settings)
 
     def deliver_daily_poem_for_user(
         self,
@@ -203,6 +206,32 @@ class DeliveryService:
                 poem.sequence_no,
                 scheduled_date,
             )
+            if self.settings.daily_push_with_audio and self.settings.tts_enabled:
+                try:
+                    audio = self.tts_service.get_or_synthesize_poem_audio(
+                        poem, prefer_opus=True
+                    )
+                    audio_res = self.feishu_client.send_audio_bytes(
+                        user.feishu_open_id,
+                        audio_bytes=audio.audio_bytes,
+                        audio_format=audio.audio_format,
+                        file_name=audio.file_name,
+                        duration_ms=audio.duration_ms,
+                    )
+                    if not audio_res.success:
+                        logger.warning(
+                            "Optional daily audio push failed (user=%s poem_id=%s): %s",
+                            user.feishu_open_id,
+                            poem.id,
+                            audio_res.error_message,
+                        )
+                except Exception as exc:
+                    logger.warning(
+                        "Optional daily audio synthesis failed (user=%s poem_id=%s): %s",
+                        user.feishu_open_id,
+                        poem.id,
+                        exc,
+                    )
             return DeliveryUserOutcome(
                 feishu_open_id=user.feishu_open_id,
                 status="SENT",

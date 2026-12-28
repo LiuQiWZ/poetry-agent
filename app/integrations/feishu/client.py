@@ -1,11 +1,18 @@
 """Feishu Open Platform API client providing unified message sending."""
 
+import io
+import json
 from dataclasses import dataclass
 from typing import Any
 
 import lark_oapi as lark
 import requests
-from lark_oapi.api.im.v1 import CreateMessageRequest, CreateMessageRequestBody
+from lark_oapi.api.im.v1 import (
+    CreateFileRequest,
+    CreateFileRequestBody,
+    CreateMessageRequest,
+    CreateMessageRequestBody,
+)
 
 from app.core.config import Settings, get_settings
 from app.core.logger import get_logger
@@ -183,3 +190,82 @@ class FeishuClient:
                 message_id=fallback_results[-1].message_id,
             )
         return res
+
+    def upload_file(
+        self,
+        *,
+        file_type: str,
+        file_name: str,
+        file_bytes: bytes,
+        duration_ms: int | None = None,
+    ) -> tuple[str | None, str | None, bool]:
+        """Upload audio/file bytes to Feishu im/v1/files and return (file_key, error, is_timeout)."""
+        try:
+            client = self._get_client()
+            body_builder = (
+                CreateFileRequestBody.builder()
+                .file_type(file_type)
+                .file_name(file_name)
+                .file(io.BytesIO(file_bytes))
+            )
+            if duration_ms is not None and duration_ms > 0:
+                body_builder = body_builder.duration(int(duration_ms))
+
+            request = (
+                CreateFileRequest.builder()
+                .request_body(body_builder.build())
+                .build()
+            )
+            response = client.im.v1.file.create(request)
+        except Exception as exc:
+            err_msg = self._sanitize(str(exc))
+            is_timeout = isinstance(
+                exc, (TimeoutError, requests.exceptions.Timeout)
+            ) or "timed out" in err_msg.lower()
+            logger.error("Feishu upload_file exception (file_name=%s): %s", file_name, err_msg)
+            return None, err_msg, is_timeout
+
+        if not response.success():
+            err_msg = self._sanitize(f"code={response.code} msg={response.msg}")
+            logger.error("Feishu upload_file failed (file_name=%s): %s", file_name, err_msg)
+            return None, err_msg, False
+
+        file_key = getattr(getattr(response, "data", None), "file_key", None)
+        if not file_key:
+            return None, "Empty file_key returned by Feishu upload_file", False
+        return str(file_key), None, False
+
+    def send_audio_bytes(
+        self,
+        open_id: str,
+        *,
+        audio_bytes: bytes,
+        audio_format: str,
+        file_name: str,
+        duration_ms: int | None = None,
+    ) -> FeishuSendResult:
+        """Upload audio and send as native voice bubble (opus) or file fallback (wav)."""
+        is_opus = audio_format.lower() == "opus"
+        upload_type = "opus" if is_opus else "stream"
+        msg_type = "audio" if is_opus else "file"
+
+        file_key, err_msg, is_timeout = self.upload_file(
+            file_type=upload_type,
+            file_name=file_name,
+            file_bytes=audio_bytes,
+            duration_ms=duration_ms if is_opus else None,
+        )
+        if not file_key:
+            return FeishuSendResult(
+                success=False,
+                error_message=err_msg or "File upload failed",
+                is_timeout=is_timeout,
+            )
+
+        content = json.dumps({"file_key": file_key}, ensure_ascii=False)
+        return self.send_message(
+            receive_id=open_id,
+            msg_type=msg_type,
+            content=content,
+            receive_id_type="open_id",
+        )

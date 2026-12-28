@@ -7,9 +7,9 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 WORKDIR /app
 
-# Install tzdata for IANA timezone support (Asia/Singapore)
+# Install tzdata for IANA timezone support and ffmpeg for opus audio encoding
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends tzdata \
+    && apt-get install -y --no-install-recommends tzdata ffmpeg \
     && rm -rf /var/lib/apt/lists/*
 
 ARG PIP_INDEX_URL=https://mirrors.aliyun.com/pypi/simple/

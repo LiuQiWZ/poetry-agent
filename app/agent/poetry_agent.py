@@ -34,6 +34,8 @@ HELP_MENU_TEXT = (
     "- 今日学习：查看当前学习诗词的完整资料\n"
     "- 下一首：预览主线下一首（不推进正式进度）\n"
     "- 切换到《诗名》：切换当前问答诗词（不影响每日推送顺序）\n"
+    "- 朗读这首诗 / 男声朗读 / 朗读《诗名》：发送普通话语音朗读\n"
+    "- 诗人/题材专题与对比：如“李白专题”“边塞诗专题”“对比《静夜思》和《望月怀远》”\n"
     "- 直接提问：如“解释第二句”“这里的疑是什么意思”“介绍作者”“赏析这首诗”\n\n"
     "2. 背诵测试与复习\n"
     "- 考考我（或 考考我 填空/接龙/默写/诗意）：针对当前诗词出题\n"
@@ -63,6 +65,8 @@ class AgentReply:
     poem_id: int | None
     poem_title: str | None
     model: str = ""
+    audio_poem_id: int | None = None
+    audio_voice_id: str | None = None
 
 
 class PoetryAgent:
@@ -280,6 +284,22 @@ class PoetryAgent:
                 current,
             )
 
+        if route.intent == "READ_ALOUD":
+            title = route.params.get("title", "").strip()
+            if title:
+                poem = self.context_manager.poem_repo.get_by_title(db, title)
+                if poem is None:
+                    current = self.context_manager.resolve_current_poem(db, user)
+                    return f"未在知识库中找到《{title}》，无法生成语音朗读。", current
+            else:
+                poem = self.context_manager.resolve_current_poem(db, user)
+                if poem is None:
+                    return "知识库中暂无可用诗词，请先导入诗词数据。", None
+            return (
+                f"已为你准备《{poem.title}》（{poem.author}）的语音朗读，请稍候查收语音消息。",
+                poem,
+            )
+
         current = self.context_manager.resolve_current_poem(db, user)
         return "暂未识别该指令，请直接提出你的问题。", current
 
@@ -340,6 +360,55 @@ class PoetryAgent:
             final_response.model or model_used,
         )
 
+    def _build_multi_poem_hint(
+        self, db: Session, user: User, route: RouteResult, base_hint: str
+    ) -> str:
+        """Pre-ground TOPIC_STUDY and COMPARE_POEMS turns with authoritative KB poems."""
+        executor = ToolExecutor(db, user)
+        if route.intent == "TOPIC_STUDY":
+            topic = route.params.get("topic", "").strip()
+            res = executor.search_poems_by_topic(topic=topic, limit=8)
+            poems = res.get("poems") or []
+            if poems:
+                snippets = [
+                    f"- 第{p['sequence_no']}首《{p['title']}》（{p['author']}·{p['category']}）：{' / '.join(p['lines'])}\n"
+                    f"  赏析要点：{p['appreciation']}"
+                    for p in poems
+                ]
+                grounding = (
+                    f"以下是系统知识库中与“{topic}”相关的权威收录篇目（共检索到 {len(poems)} 首，严禁篡改原文）：\n"
+                    + "\n".join(snippets)
+                    + "\n请结合上述收录篇目，从代表作、常见意象、艺术风格与学习建议角度做专题梳理。"
+                )
+            else:
+                grounding = (
+                    f"系统知识库中未检索到与“{topic}”直接匹配的篇目。"
+                    "请如实说明当前《唐诗三百首》收录篇目中暂无直接匹配，切勿编造不存在的篇目。"
+                )
+            return f"{base_hint}\n\n{grounding}".strip()
+
+        if route.intent == "COMPARE_POEMS":
+            raw_titles = route.params.get("titles", "")
+            titles = [t for t in raw_titles.split("|") if t.strip()]
+            res = executor.compare_poems(titles=titles)
+            poems = res.get("poems") or []
+            missing = res.get("missing_titles") or []
+            parts = []
+            for p in poems:
+                parts.append(
+                    f"【第{p['sequence_no']}首《{p['title']}》（{p['author']}·{p['category']}）】\n"
+                    f"原文：{' '.join(p['lines'])}\n"
+                    f"译文：{p['translation']}\n"
+                    f"背景（{p['background']['confidence']}）：{p['background']['text']}\n"
+                    f"赏析：{p['appreciation']}"
+                )
+            if missing:
+                parts.append(f"注：知识库中未找到以下篇目：{'、'.join(missing)}，请如实提示用户。")
+            parts.append("请严格依据上述知识库原文与资料，从题材意象、结构章法、情感表达与语言风格对比分析。")
+            return f"{base_hint}\n\n" + "\n\n".join(parts)
+
+        return base_hint
+
     def handle_message(
         self,
         db: Session,
@@ -377,11 +446,16 @@ class PoetryAgent:
 
             used_llm = False
             model_used = ""
+            audio_poem_id: int | None = None
+            audio_voice_id: str | None = None
 
             if route.handler_type == "deterministic":
                 reply_text, active_poem = self._handle_deterministic(db, user, route)
                 if route.intent == "QUIZ" and quiz_type == "meaning":
                     used_llm = False
+                if route.intent == "READ_ALOUD" and active_poem is not None and "未在知识库" not in reply_text and "暂无可用诗词" not in reply_text:
+                    audio_poem_id = active_poem.id
+                    audio_voice_id = route.params.get("voice_id") or None
             else:
                 active_quiz = self.review_service.quiz_repo.get_active_by_user(db, user.id)
                 if active_quiz is not None and not forced_intent:
@@ -395,12 +469,15 @@ class PoetryAgent:
                     route = RouteResult(intent="QUIZ_ANSWER", handler_type="deterministic")
                 else:
                     used_llm = True
+                    effective_hint = self._build_multi_poem_hint(
+                        db, user, route, task_hint
+                    )
                     try:
                         reply_text, active_poem, model_used = self._run_llm_loop(
                             db,
                             user,
                             message,
-                            task_hint=task_hint,
+                            task_hint=effective_hint,
                         )
                     except (LLMTimeoutError, LLMClientError) as exc:
                         logger.warning(
@@ -429,6 +506,8 @@ class PoetryAgent:
                 poem_id=active_poem.id if active_poem else None,
                 poem_title=active_poem.title if active_poem else None,
                 model=model_used,
+                audio_poem_id=audio_poem_id,
+                audio_voice_id=audio_voice_id,
             )
         except Exception:
             db.rollback()

@@ -107,6 +107,9 @@ class ReviewItem(BaseModel):
     review_date: date
     review_status: str
     is_due: bool
+    ease_factor: float = 2.5
+    repetitions: int = 0
+    interval_days: int = 1
 
 
 class ReviewListResponse(BaseModel):

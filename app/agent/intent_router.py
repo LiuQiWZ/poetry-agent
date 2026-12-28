@@ -44,6 +44,31 @@ class IntentRouter:
     _QUIZ_SWAP_KEYWORDS = ("换一题", "换一道", "换题", "重出一题")
     _TODAY_QUIZ_KEYWORDS = ("今日背诵", "今天背诵")
     _QUIZ_KEYWORDS = ("考考我", "背诵测试", "诗句填空", "上下句接龙", "全文默写", "出题", "默写")
+    _READ_ALOUD_EXACT = frozenset(
+        {
+            "朗读",
+            "朗读这首诗",
+            "语音朗读",
+            "听诗",
+            "朗诵",
+            "朗诵这首诗",
+            "读一下",
+            "男声朗读",
+            "女声朗读",
+            "用男声朗读",
+            "用女声朗读",
+            "男声朗诵",
+            "女声朗诵",
+        }
+    )
+    _READ_ALOUD_TITLE_RE = re.compile(
+        r"^(?:(?:用)?(?:男声|女声)?(?:语音)?(?:朗读|朗诵|听))\s*《([^》]+)》$"
+    )
+    _COMPARE_PAIR_RE = re.compile(
+        r"^(?:请)?(?:对比|比较)(?:一下)?\s*(.+?)\s*(?:和|与|跟)\s*(.+?)$"
+    )
+    _TOPIC_SUFFIX_RE = re.compile(r"^(.+?)(?:专题学习|专题赏析|专题)$")
+    _POET_POEMS_RE = re.compile(r"^(?:请)?(?:讲讲|介绍一下|介绍|看看)\s*(.+?)\s*的诗$")
 
     @staticmethod
     def _extract_quiz_mode(text: str) -> dict[str, str]:
@@ -139,7 +164,63 @@ class IntentRouter:
                 params=self._extract_quiz_mode(normalized),
             )
 
+        if normalized in self._READ_ALOUD_EXACT:
+            params: dict[str, str] = {}
+            if "男声" in normalized:
+                params["voice_id"] = "tide"
+            elif "女声" in normalized:
+                params["voice_id"] = "stella"
+            return RouteResult(
+                intent="READ_ALOUD",
+                handler_type="deterministic",
+                params=params,
+            )
+
+        read_match = self._READ_ALOUD_TITLE_RE.match(normalized)
+        if read_match:
+            params = {"title": read_match.group(1).strip()}
+            if "男声" in normalized:
+                params["voice_id"] = "tide"
+            elif "女声" in normalized:
+                params["voice_id"] = "stella"
+            return RouteResult(
+                intent="READ_ALOUD",
+                handler_type="deterministic",
+                params=params,
+            )
+
         # Natural-language / LLM teaching intents
+
+        if "对比" in normalized or "比较" in normalized:
+            bracket_titles = [t.strip() for t in re.findall(r"《([^》]+)》", normalized) if t.strip()]
+            if len(bracket_titles) >= 2:
+                return RouteResult(
+                    intent="COMPARE_POEMS",
+                    handler_type="llm",
+                    params={"titles": "|".join(bracket_titles[:4])},
+                )
+            pair_match = self._COMPARE_PAIR_RE.match(normalized)
+            if pair_match:
+                t1 = pair_match.group(1).strip("《》 ")
+                t2 = pair_match.group(2).strip("《》 ")
+                if t1 and t2:
+                    return RouteResult(
+                        intent="COMPARE_POEMS",
+                        handler_type="llm",
+                        params={"titles": f"{t1}|{t2}"},
+                    )
+
+        topic_match = self._TOPIC_SUFFIX_RE.match(normalized) or self._POET_POEMS_RE.match(
+            normalized
+        )
+        if topic_match:
+            topic = topic_match.group(1).strip()
+            if topic:
+                return RouteResult(
+                    intent="TOPIC_STUDY",
+                    handler_type="llm",
+                    params={"topic": topic},
+                )
 
         if any(kw in normalized for kw in ("赏析", "为什么", "表达技巧", "意象", "写作特点")):
             return RouteResult(intent="APPRECIATE", handler_type="llm")

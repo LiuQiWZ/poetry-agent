@@ -17,8 +17,10 @@ from app.core.logger import get_logger
 from app.database.connection import SessionLocal
 from app.integrations.feishu.client import FeishuClient
 from app.integrations.feishu.message_builder import extract_text_from_event_content
+from app.integrations.tts.base import TTSClientError
 from app.repositories.processed_event_repository import ProcessedEventRepository
 from app.repositories.user_repository import UserRepository
+from app.services.tts_service import TTSService
 
 logger = get_logger(__name__)
 
@@ -38,6 +40,7 @@ class FeishuEventHandler:
         session_factory: Callable[[], Session] = SessionLocal,
         event_repo: ProcessedEventRepository | None = None,
         user_repo: UserRepository | None = None,
+        tts_service: TTSService | None = None,
         max_workers: int = 4,
     ) -> None:
         self.feishu_client = feishu_client or FeishuClient()
@@ -45,6 +48,7 @@ class FeishuEventHandler:
         self.session_factory = session_factory
         self.event_repo = event_repo or ProcessedEventRepository()
         self.user_repo = user_repo or UserRepository()
+        self.tts_service = tts_service or TTSService()
         self._executor = ThreadPoolExecutor(
             max_workers=max_workers, thread_name_prefix="feishu-worker"
         )
@@ -126,6 +130,19 @@ class FeishuEventHandler:
                     db, feishu_open_id=open_id, message=clean_text
                 )
                 send_results = self.feishu_client.send_text(open_id, agent_reply.reply)
+                if (
+                    agent_reply.audio_poem_id is not None
+                    and send_results
+                    and all(item.success for item in send_results)
+                ):
+                    audio_res = self._send_poem_audio(
+                        db,
+                        open_id=open_id,
+                        poem_id=agent_reply.audio_poem_id,
+                        voice_id=agent_reply.audio_voice_id,
+                    )
+                    if audio_res is not None:
+                        send_results.append(audio_res)
                 self._finalize_event_status(db, event_id, send_results)
             except Exception as exc:
                 db.rollback()
@@ -136,6 +153,48 @@ class FeishuEventHandler:
                     exc,
                 )
                 self.event_repo.mark_failed(db, event_id, str(exc))
+
+    def _send_poem_audio(
+        self,
+        db: Session,
+        *,
+        open_id: str,
+        poem_id: int,
+        voice_id: str | None,
+    ) -> Any:
+        poem = self.agent.context_manager.poem_repo.get_by_id(db, poem_id)
+        if poem is None:
+            return None
+        try:
+            audio = self.tts_service.get_or_synthesize_poem_audio(
+                poem, voice_id=voice_id, prefer_opus=True
+            )
+            res = self.feishu_client.send_audio_bytes(
+                open_id,
+                audio_bytes=audio.audio_bytes,
+                audio_format=audio.audio_format,
+                file_name=audio.file_name,
+                duration_ms=audio.duration_ms,
+            )
+            if not res.success:
+                logger.warning(
+                    "Feishu audio send failed (open_id=%s poem_id=%s): %s",
+                    open_id,
+                    poem_id,
+                    res.error_message,
+                )
+                self.feishu_client.send_text(
+                    open_id,
+                    f"语音发送暂时失败（{res.error_message or '请检查飞书 im:resource 权限'}），请先阅读上方文字内容。",
+                )
+            return res
+        except TTSClientError as exc:
+            logger.warning("TTS synthesis failed (open_id=%s poem_id=%s): %s", open_id, poem_id, exc)
+            fallback = self.feishu_client.send_text(
+                open_id,
+                "语音合成暂时不可用或超时，请稍后再试；你可以先阅读上方诗词原文。",
+            )
+            return fallback[-1] if fallback else None
 
     def _finalize_event_status(
         self, db: Session, event_id: str, send_results: list[Any]
