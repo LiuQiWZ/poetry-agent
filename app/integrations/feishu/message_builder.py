@@ -111,10 +111,40 @@ def _format_annotations_markdown(annotations: list[dict[str, Any]]) -> str:
     return "\n".join(lines)
 
 
-def build_daily_poem_fallback_text(poem: Any) -> str:
+def _format_due_reviews_text(due_reviews: list[dict[str, Any]] | None) -> str:
+    if not due_reviews:
+        return ""
+    lines = ["八、今日到期复习提醒"]
+    for item in due_reviews[:5]:
+        lines.append(
+            f"- 《{item['title']}》（{item['author']} · 计划日期：{item['review_date']}）"
+        )
+    if len(due_reviews) > 5:
+        lines.append(f"- 另有 {len(due_reviews) - 5} 首到期，发送“复习列表”查看全部")
+    lines.append("可复制发送：切换到《诗名》 或 复习列表")
+    return "\n".join(lines)
+
+
+def _format_due_reviews_markdown(due_reviews: list[dict[str, Any]] | None) -> str:
+    if not due_reviews:
+        return ""
+    lines = [f"**八、今日到期复习提醒（共 {len(due_reviews)} 首）**"]
+    for item in due_reviews[:5]:
+        lines.append(
+            f"- 《{item['title']}》（{item['author']} · 计划 `{item['review_date']}`）"
+        )
+    if len(due_reviews) > 5:
+        lines.append(f"- 另有 {len(due_reviews) - 5} 首待复习，发送 `复习列表` 查看全部")
+    lines.append("快捷引导：发送 `切换到《诗名》` 后发送 `考考我` 开始巩固。")
+    return "\n".join(lines)
+
+
+def build_daily_poem_fallback_text(
+    poem: Any, *, due_reviews: list[dict[str, Any]] | None = None
+) -> str:
     """Build plain-text Rich daily lesson containing all 8 required modules."""
     annotations_text = _format_annotations_markdown(poem.annotations).replace("**", "")
-    return (
+    parts = [
         f"【每日唐诗 · 第 {poem.sequence_no} 首】\n"
         f"《{poem.title}》 · [{poem.dynasty}] {poem.author}（{poem.category}）\n\n"
         f"一、诗词原文\n{poem.content}\n\n"
@@ -129,15 +159,77 @@ def build_daily_poem_fallback_text(poem: Any) -> str:
         f"3. 尝试遮住原文进行背诵\n"
         f"4. 随时发消息向 AI 老师提问或测试\n\n"
         f"七、交互提示\n"
-        f"可发送：“解释第二句”“某个字是什么意思”“介绍作者”“考考我”\n"
-        f"（底本来源：{poem.source}）"
-    )
+        f"可发送：“解释第二句”“某个字是什么意思”“介绍作者”“考考我”“今日背诵”“提示一下”“换一题”“帮助”"
+    ]
+    due_section = _format_due_reviews_text(due_reviews)
+    if due_section:
+        parts.append(due_section)
+    parts.append(f"（底本来源：{poem.source}）")
+    return "\n\n".join(parts)
 
 
-def build_daily_poem_card(poem: Any) -> str:
+def build_daily_poem_card(
+    poem: Any, *, due_reviews: list[dict[str, Any]] | None = None
+) -> str:
     """Build a Feishu interactive card with all 8 Rich learning modules from KB."""
     annotations_md = _format_annotations_markdown(poem.annotations)
     quoted_poem = "\n".join(f"> {line}" for line in poem.content.splitlines())
+    elements: list[dict[str, Any]] = [
+        {
+            "tag": "markdown",
+            "content": f"**一、诗词原文**\n{quoted_poem}",
+        },
+        {"tag": "hr"},
+        {
+            "tag": "markdown",
+            "content": f"**二、白话译文**\n{poem.translation}",
+        },
+        {
+            "tag": "markdown",
+            "content": f"**三、重点字词注释**\n{annotations_md}",
+        },
+        {"tag": "hr"},
+        {
+            "tag": "markdown",
+            "content": (
+                f"**四、创作背景（{poem.background_confidence}）**\n"
+                f"{poem.background}\n\n*来源：{poem.background_source}*"
+            ),
+        },
+        {
+            "tag": "markdown",
+            "content": f"**五、文学赏析**\n{poem.appreciation}",
+        },
+        {"tag": "hr"},
+        {
+            "tag": "markdown",
+            "content": (
+                "**六、今日学习建议**\n"
+                "- 熟读原文，体会格律与停顿\n"
+                "- 结合诗句理解重点古汉语词汇\n"
+                "- 尝试合上消息背诵全诗\n"
+                "- 有疑问随时向 AI 老师提问\n\n"
+                "**七、试试这样对我说（可复制发送）**\n"
+                "`解释第二句` · `某个字是什么意思` · `介绍作者`\n"
+                "`考考我` · `今日背诵` · `提示一下` · `换一题` · `复习列表` · `帮助`"
+            ),
+        },
+    ]
+
+    due_md = _format_due_reviews_markdown(due_reviews)
+    if due_md:
+        elements.append({"tag": "hr"})
+        elements.append({"tag": "markdown", "content": due_md})
+
+    elements.append(
+        {
+            "tag": "note",
+            "elements": [
+                {"tag": "plain_text", "content": f"知识库来源：{poem.source}"}
+            ],
+        }
+    )
+
     card = {
         "config": {"wide_screen_mode": True},
         "header": {
@@ -151,50 +243,69 @@ def build_daily_poem_card(poem: Any) -> str:
             },
             "template": "indigo",
         },
+        "elements": elements,
+    }
+    return json.dumps(card, ensure_ascii=False)
+
+
+def build_weekly_report_fallback_text(report: Any) -> str:
+    """Build plain-text fallback for weekly learning report push."""
+    return str(report.report_text)
+
+
+def build_weekly_report_card(report: Any) -> str:
+    """Build a Feishu interactive card for the weekly learning report."""
+    focus_lines = []
+    for item in report.focus_reviews:
+        due_tag = "已到期" if item.is_due else f"计划 {item.review_date.isoformat()}"
+        focus_lines.append(
+            f"- 《{item.title}》（{item.author} · {due_tag} · 掌握度 {item.mastery_level}/5）"
+        )
+    focus_md = (
+        "\n".join(focus_lines)
+        if focus_lines
+        else "- 本周复习节奏很好，暂无待复习重点篇目！"
+    )
+
+    card = {
+        "config": {"wide_screen_mode": True},
+        "header": {
+            "title": {
+                "tag": "plain_text",
+                "content": f"每周唐诗学习报告（{report.week_start_date.isoformat()} ~ {report.week_end_date.isoformat()}）",
+            },
+            "subtitle": {
+                "tag": "plain_text",
+                "content": f"连续学习打卡 {report.current_streak_days} 天 · 累计已背 {report.memorized_count} 首",
+            },
+            "template": "turquoise",
+        },
         "elements": [
             {
                 "tag": "markdown",
-                "content": f"**一、诗词原文**\n{quoted_poem}",
+                "content": (
+                    "**本周学习概览**\n"
+                    f"- 连续打卡：**{report.current_streak_days} 天**（历史最长：{report.longest_streak_days} 天）\n"
+                    f"- 本周新学/接触：**{report.new_studied_count} 首**\n"
+                    f"- 本周完成篇目：**{report.completed_count} 首**（累计已背：{report.memorized_count} 首）\n"
+                    f"- 本周背诵测试：**{report.quiz_total} 次**，通过 **{report.quiz_passed} 次**"
+                    f"（通过率 **{report.quiz_pass_rate:.1f}%**）\n"
+                    f"- 本周完成复习：**{report.review_completed_count} 次**\n"
+                    f"- 当前待复习：**{report.pending_review_count} 首**（已到期：**{report.due_review_count} 首**）"
+                ),
             },
             {"tag": "hr"},
             {
                 "tag": "markdown",
-                "content": f"**二、白话译文**\n{poem.translation}",
-            },
-            {
-                "tag": "markdown",
-                "content": f"**三、重点字词注释**\n{annotations_md}",
+                "content": f"**待复习重点推荐**\n{focus_md}",
             },
             {"tag": "hr"},
             {
                 "tag": "markdown",
                 "content": (
-                    f"**四、创作背景（{poem.background_confidence}）**\n"
-                    f"{poem.background}\n\n*来源：{poem.background_source}*"
+                    "**快捷指令（可复制发送）**\n"
+                    "`复习列表` · `切换到《诗名》` · `考考我` · `我的进度` · `学习周报`"
                 ),
-            },
-            {
-                "tag": "markdown",
-                "content": f"**五、文学赏析**\n{poem.appreciation}",
-            },
-            {"tag": "hr"},
-            {
-                "tag": "markdown",
-                "content": (
-                    "**六、今日学习建议**\n"
-                    "- 熟读原文，体会格律与停顿\n"
-                    "- 结合诗句理解重点古汉语词汇\n"
-                    "- 尝试合上消息背诵全诗\n"
-                    "- 有疑问随时向 AI 老师提问\n\n"
-                    "**七、试试这样对我说**\n"
-                    "`解释第二句` · `某个字是什么意思` · `介绍作者` · `考考我`"
-                ),
-            },
-            {
-                "tag": "note",
-                "elements": [
-                    {"tag": "plain_text", "content": f"知识库来源：{poem.source}"}
-                ],
             },
         ],
     }

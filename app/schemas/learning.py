@@ -66,6 +66,7 @@ class LearningProgressResponse(BaseModel):
     memorized_count: int
     pending_review_count: int
     due_review_count: int
+    current_streak_days: int = 0
     push_enabled: bool
     push_time: str
     timezone: str
@@ -114,3 +115,36 @@ class ReviewListResponse(BaseModel):
     feishu_open_id: str
     total: int
     items: list[ReviewItem]
+
+
+class WeeklyFocusReviewItem(BaseModel):
+    """Priority pending review item highlighted in weekly report."""
+
+    poem_id: int
+    sequence_no: int
+    title: str
+    author: str
+    review_date: date
+    is_due: bool
+    mastery_level: int = 0
+
+
+class WeeklyReportResponse(BaseModel):
+    """Weekly learning report metrics and focus review recommendations."""
+
+    feishu_open_id: str
+    week_start_date: date
+    week_end_date: date
+    current_streak_days: int
+    longest_streak_days: int
+    new_studied_count: int
+    completed_count: int
+    memorized_count: int
+    quiz_total: int
+    quiz_passed: int
+    quiz_pass_rate: float
+    review_completed_count: int
+    pending_review_count: int
+    due_review_count: int
+    focus_reviews: list[WeeklyFocusReviewItem]
+    report_text: str

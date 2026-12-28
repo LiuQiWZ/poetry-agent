@@ -2,6 +2,7 @@
 
 from functools import lru_cache
 import json
+import re
 from typing import Annotated
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -13,8 +14,12 @@ from app.core.constants import (
     DEFAULT_LOG_FILE,
     DEFAULT_REVIEW_INTERVALS_DAYS,
     DEFAULT_TIMEZONE,
+    DEFAULT_WEEKLY_REPORT_TIME,
+    DEFAULT_WEEKLY_REPORT_WEEKDAY,
     SUPPORTED_LOG_LEVELS,
 )
+
+_HHMM_RE = re.compile(r"^(?:[01]\d|2[0-3]):[0-5]\d$")
 
 
 class Settings(BaseSettings):
@@ -58,6 +63,11 @@ class Settings(BaseSettings):
     review_intervals_days: Annotated[tuple[int, ...], NoDecode] = DEFAULT_REVIEW_INTERVALS_DAYS
     review_wrong_interval_days: int = Field(default=1, ge=1, le=7)
 
+    weekly_report_enabled: bool = True
+    weekly_report_weekday: int = Field(default=DEFAULT_WEEKLY_REPORT_WEEKDAY, ge=0, le=6)
+    weekly_report_time: str = DEFAULT_WEEKLY_REPORT_TIME
+    weekly_report_max_retries: int = Field(default=3, ge=0, le=10)
+
     log_level: str = "INFO"
     log_file: str = DEFAULT_LOG_FILE
 
@@ -92,6 +102,15 @@ class Settings(BaseSettings):
         if not parsed or any(d < 1 for d in parsed):
             raise ValueError("All review intervals must be >= 1 day")
         return parsed
+
+    @field_validator("weekly_report_time")
+    @classmethod
+    def validate_weekly_report_time(cls, value: str) -> str:
+        """Ensure weekly_report_time uses valid 24-hour HH:MM format."""
+        cleaned = value.strip()
+        if not _HHMM_RE.match(cleaned):
+            raise ValueError(f"Invalid HH:MM time format: {value}")
+        return cleaned
 
     @field_validator("log_level")
     @classmethod

@@ -1,6 +1,9 @@
 """Single PoetryAgent orchestrating routing, context, LLM tool calls, and persistence."""
 
+from datetime import datetime
+import re
 from dataclasses import dataclass
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from sqlalchemy.orm import Session
 
@@ -19,8 +22,31 @@ from app.integrations.llm.deepseek import DeepSeekClient
 from app.models.poem import Poem
 from app.models.user import User
 from app.services.review_service import ReviewService
+from app.services.weekly_report_service import WeeklyReportService
 
 logger = get_logger(__name__)
+
+_TIME_INPUT_RE = re.compile(r"^(\d{1,2})\s*[:：]\s*(\d{2})$")
+
+HELP_MENU_TEXT = (
+    "【Poetry Agent 常用指令指南】\n\n"
+    "1. 日常学习与问答\n"
+    "- 今日学习：查看当前学习诗词的完整资料\n"
+    "- 下一首：预览主线下一首（不推进正式进度）\n"
+    "- 切换到《诗名》：切换当前问答诗词（不影响每日推送顺序）\n"
+    "- 直接提问：如“解释第二句”“这里的疑是什么意思”“介绍作者”“赏析这首诗”\n\n"
+    "2. 背诵测试与复习\n"
+    "- 考考我（或 考考我 填空/接龙/默写/诗意）：针对当前诗词出题\n"
+    "- 今日背诵：针对今日主线诗词出题\n"
+    "- 提示一下 / 换一题 / 退出测试：答题过程中获取防剧透线索、换题或退出\n"
+    "- 复习列表：查看待复习与已到期诗词\n\n"
+    "3. 统计与推送设置\n"
+    "- 我的进度：查看已学、已背、连续打卡天数与推送状态\n"
+    "- 学习周报：查看本周学习统计、通过率与待复习重点\n"
+    "- 暂停推送 / 恢复推送：开关每日自动推送\n"
+    "- 设置推送时间 HH:MM（如：设置推送时间 08:30）\n"
+    "- 设置时区 <IANA时区>（如：设置时区 Asia/Shanghai）"
+)
 
 FALLBACK_LLM_ERROR_REPLY = (
     "AI 老师暂时连接超时或繁忙，请稍后再试；你可以先发送“今日学习”查看原文与基础注释。"
@@ -50,11 +76,13 @@ class PoetryAgent:
         context_manager: ContextManager | None = None,
         intent_router: IntentRouter | None = None,
         review_service: ReviewService | None = None,
+        weekly_report_service: WeeklyReportService | None = None,
     ) -> None:
         self.llm_client = llm_client or DeepSeekClient()
         self.context_manager = context_manager or ContextManager()
         self.intent_router = intent_router or IntentRouter()
         self.review_service = review_service or ReviewService(llm_client=self.llm_client)
+        self.weekly_report_service = weekly_report_service or WeeklyReportService()
 
     def _handle_deterministic(
         self,
@@ -64,6 +92,10 @@ class PoetryAgent:
     ) -> tuple[str, Poem | None]:
         """Execute deterministic commands directly via repositories/services."""
         executor = ToolExecutor(db, user)
+
+        if route.intent == "HELP":
+            current = self.context_manager.resolve_current_poem(db, user)
+            return HELP_MENU_TEXT, current
 
         if route.intent == "TODAY_POEM":
             poem = self.context_manager.resolve_current_poem(db, user)
@@ -106,6 +138,27 @@ class PoetryAgent:
                 return "已退出当前背诵测试，可以随时继续提问或再发送“考考我”。", current
             return "当前没有进行中的背诵测试。", current
 
+        if route.intent == "QUIZ_HINT":
+            hint_res = self.review_service.get_active_quiz_hint(
+                db, feishu_open_id=user.feishu_open_id
+            )
+            if hint_res is None:
+                current = self.context_manager.resolve_current_poem(db, user)
+                return "当前没有进行中的背诵测试，发送“考考我”即可开始。", current
+            return hint_res
+
+        if route.intent == "QUIZ_SWAP":
+            swapped = self.review_service.swap_active_quiz(
+                db,
+                feishu_open_id=user.feishu_open_id,
+                quiz_type=route.params.get("quiz_type"),
+            )
+            if swapped is None:
+                current = self.context_manager.resolve_current_poem(db, user)
+                return "当前没有进行中的背诵测试，发送“考考我”即可开始。", current
+            poem = self.context_manager.poem_repo.get_by_id(db, swapped.poem_id)
+            return swapped.question_text, poem
+
         if route.intent == "PREVIEW_NEXT":
             next_poem = self.context_manager.poem_repo.get_next_active_from_sequence(
                 db, user.next_sequence_no
@@ -131,17 +184,26 @@ class PoetryAgent:
             current = self.context_manager.resolve_current_poem(db, user)
             push_text = "已开启" if progress["push_enabled"] else "已暂停"
             due_count = sum(1 for r in reviews if r["is_due"])
+            current_streak, _ = self.weekly_report_service.get_user_streaks(db, user)
             return (
                 f"【我的学习进度】\n"
                 f"- 当前学习诗词：{progress['current_poem_title'] or '暂无'}\n"
                 f"- 主线下一首序号：第 {progress['next_sequence_no']} 首（题库共 {total_poems} 首）\n"
+                f"- 连续学习打卡：{current_streak} 天\n"
                 f"- 已学习/接触：{progress['studied_count']} 首\n"
                 f"- 已完成：{progress['completed_count']} 首\n"
                 f"- 已背诵：{progress['memorized_count']} 首\n"
                 f"- 待复习：{len(reviews)} 首（其中今日已到期：{due_count} 首）\n"
-                f"- 每日推送状态：{push_text}",
+                f"- 每日推送状态：{push_text}（{user.push_time} · {user.timezone}）",
                 current,
             )
+
+        if route.intent == "WEEKLY_REPORT":
+            report = self.weekly_report_service.build_weekly_report(
+                db, user.feishu_open_id
+            )
+            current = self.context_manager.resolve_current_poem(db, user)
+            return report.report_text, current
 
         if route.intent == "REVIEW_LIST":
             review_items = self.review_service.get_review_items(
@@ -168,6 +230,53 @@ class PoetryAgent:
             current = self.context_manager.resolve_current_poem(db, user)
             return (
                 f"已为你恢复每日诗词推送（每天 {user.push_time}，时区 {user.timezone}）。",
+                current,
+            )
+
+        if route.intent == "SET_PUSH_TIME":
+            current = self.context_manager.resolve_current_poem(db, user)
+            raw_time = route.params.get("push_time", "").strip()
+            match = _TIME_INPUT_RE.match(raw_time)
+            if not match:
+                return (
+                    "推送时间格式不正确，请使用 24 小时制 HH:MM，例如：设置推送时间 08:30",
+                    current,
+                )
+            hour = int(match.group(1))
+            minute = int(match.group(2))
+            if not (0 <= hour <= 23 and 0 <= minute <= 59):
+                return (
+                    "推送时间超出范围（小时 00~23，分钟 00~59），例如：设置推送时间 08:30",
+                    current,
+                )
+            normalized_time = f"{hour:02d}:{minute:02d}"
+            user.push_time = normalized_time
+            db.flush()
+            return (
+                f"已将你的每日推送时间更新为 {normalized_time}（当前时区：{user.timezone}），下次扫描即时生效。",
+                current,
+            )
+
+        if route.intent == "SET_TIMEZONE":
+            current = self.context_manager.resolve_current_poem(db, user)
+            tz_name = route.params.get("timezone", "").strip()
+            if not tz_name:
+                return (
+                    "请提供标准 IANA 时区名，例如：设置时区 Asia/Singapore 或 设置时区 Asia/Shanghai",
+                    current,
+                )
+            try:
+                tz_obj = ZoneInfo(tz_name)
+            except ZoneInfoNotFoundError:
+                return (
+                    f"未识别的时区“{tz_name}”，请使用标准 IANA 时区（如 Asia/Singapore、Asia/Shanghai、America/New_York）。",
+                    current,
+                )
+            user.timezone = tz_name
+            db.flush()
+            local_now = datetime.now(ZoneInfo("UTC")).astimezone(tz_obj).strftime("%Y-%m-%d %H:%M")
+            return (
+                f"已将你的时区更新为 {tz_name}（当地当前时间：{local_now}，推送时间仍为 {user.push_time}）。",
                 current,
             )
 

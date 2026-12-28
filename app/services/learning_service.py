@@ -22,8 +22,10 @@ from app.schemas.learning import (
     ReviewItem,
     ReviewListResponse,
     UserSummary,
+    WeeklyReportResponse,
 )
 from app.services.review_service import ReviewService
+from app.services.weekly_report_service import WeeklyReportService
 
 
 class LearningService:
@@ -35,11 +37,13 @@ class LearningService:
         poem_repo: PoemRepository | None = None,
         learning_repo: LearningRepository | None = None,
         review_service: ReviewService | None = None,
+        weekly_report_service: WeeklyReportService | None = None,
     ) -> None:
         self.user_repo = user_repo or UserRepository()
         self.poem_repo = poem_repo or PoemRepository()
         self.learning_repo = learning_repo or LearningRepository()
         self.review_service = review_service or ReviewService()
+        self.weekly_report_service = weekly_report_service or WeeklyReportService()
 
     def get_or_create_user(self, db: Session, feishu_open_id: str) -> UserSummary:
         """Fetch or auto-register a user isolated by feishu_open_id."""
@@ -165,6 +169,7 @@ class LearningService:
         reviews = self.review_service.get_review_items(
             db, feishu_open_id=feishu_open_id, due_only=False
         )
+        current_streak, _ = self.weekly_report_service.get_user_streaks(db, user)
         return LearningProgressResponse(
             feishu_open_id=user.feishu_open_id,
             current_poem_id=current_poem.id if current_poem else None,
@@ -176,10 +181,17 @@ class LearningService:
             memorized_count=sum(1 for r in records if r.memorized),
             pending_review_count=len(reviews),
             due_review_count=sum(1 for item in reviews if item["is_due"]),
+            current_streak_days=current_streak,
             push_enabled=user.push_enabled,
             push_time=user.push_time,
             timezone=user.timezone,
         )
+
+    def get_weekly_report(
+        self, db: Session, feishu_open_id: str
+    ) -> WeeklyReportResponse:
+        """Build weekly learning report for a user."""
+        return self.weekly_report_service.build_weekly_report(db, feishu_open_id)
 
     def get_history_with_poems(
         self, db: Session, feishu_open_id: str

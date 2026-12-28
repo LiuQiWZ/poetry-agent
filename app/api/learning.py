@@ -12,6 +12,7 @@ from app.schemas.learning import (
     LearningRecordSummary,
     MemorizeResultRequest,
     ReviewListResponse,
+    WeeklyReportResponse,
 )
 from app.services.learning_service import LearningService
 
@@ -58,6 +59,16 @@ def get_review_list(
 ) -> ReviewListResponse:
     """Return user-isolated pending review list."""
     return service.get_reviews(db, open_id, due_only=due_only)
+
+
+@router.get("/weekly-report", response_model=WeeklyReportResponse, summary="Get weekly learning report")
+def get_weekly_report(
+    open_id: str = Depends(resolve_user_open_id),
+    db: Session = Depends(get_db),
+    service: LearningService = Depends(get_learning_service),
+) -> WeeklyReportResponse:
+    """Return user-isolated weekly study, quiz pass rate, streak, and review summary."""
+    return service.get_weekly_report(db, open_id)
 
 
 @router.post("/start", response_model=LearningRecordSummary, summary="Start learning a poem")

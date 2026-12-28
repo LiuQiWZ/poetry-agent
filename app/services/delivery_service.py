@@ -20,6 +20,7 @@ from app.models.user import User
 from app.repositories.delivery_repository import DeliveryRepository
 from app.repositories.learning_repository import LearningRepository
 from app.repositories.poem_repository import PoemRepository
+from app.repositories.review_repository import ReviewRepository
 from app.repositories.user_repository import UserRepository
 
 logger = get_logger(__name__)
@@ -61,6 +62,7 @@ class DeliveryService:
         poem_repo: PoemRepository | None = None,
         delivery_repo: DeliveryRepository | None = None,
         learning_repo: LearningRepository | None = None,
+        review_repo: ReviewRepository | None = None,
     ) -> None:
         self.settings = settings or get_settings()
         self.feishu_client = feishu_client or FeishuClient(settings=self.settings)
@@ -68,6 +70,7 @@ class DeliveryService:
         self.poem_repo = poem_repo or PoemRepository()
         self.delivery_repo = delivery_repo or DeliveryRepository()
         self.learning_repo = learning_repo or LearningRepository()
+        self.review_repo = review_repo or ReviewRepository()
 
     def deliver_daily_poem_for_user(
         self,
@@ -153,8 +156,22 @@ class DeliveryService:
         delivery.status = "PENDING"
         db.commit()
 
-        card_json = build_daily_poem_card(poem)
-        fallback_text = build_daily_poem_fallback_text(poem)
+        due_rows = self.review_repo.list_pending_by_user(
+            db, user.id, due_on_or_before=scheduled_date
+        )
+        due_reviews = [
+            {
+                "poem_id": review_poem.id,
+                "sequence_no": review_poem.sequence_no,
+                "title": review_poem.title,
+                "author": review_poem.author,
+                "review_date": review_rec.review_date.isoformat(),
+            }
+            for review_rec, review_poem in due_rows
+        ]
+
+        card_json = build_daily_poem_card(poem, due_reviews=due_reviews)
+        fallback_text = build_daily_poem_fallback_text(poem, due_reviews=due_reviews)
         send_res = self.feishu_client.send_card(
             user.feishu_open_id,
             card_json,

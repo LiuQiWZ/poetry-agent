@@ -298,6 +298,104 @@ class ReviewService:
             db.commit()
         return cancelled
 
+    def get_active_quiz_hint(
+        self, db: Session, *, feishu_open_id: str
+    ) -> tuple[str, Poem | None] | None:
+        """Return a non-spoiler hint for the user's ACTIVE quiz session, or None if none active."""
+        user = self.user_repo.get_by_open_id(db, feishu_open_id)
+        if user is None:
+            return None
+        quiz = self.quiz_repo.get_active_by_user(db, user.id)
+        if quiz is None:
+            return None
+        poem = self.poem_repo.get_by_id(db, quiz.poem_id)
+        if poem is None:
+            return None
+
+        if quiz.quiz_type in ("FILL_BLANK", "RELAY"):
+            norm_answer = normalize_poetry_text(quiz.expected_answer)
+            char_count = len(norm_answer)
+            first_char = norm_answer[0] if char_count > 1 else ""
+            clue = (
+                f"首字提示：“{first_char}……”，共 {char_count} 个字。"
+                if first_char
+                else f"共 {char_count} 个字。"
+            )
+            hint_text = (
+                f"【答题提示 · 《{poem.title}》】\n"
+                f"- {clue}\n"
+                f"- 作品体裁：{poem.category}（{poem.author}）\n"
+                f"- 思路提示：可结合前后诗句语境与韵脚推敲；若想换道题，可发送“换一题”。"
+            )
+            return hint_text, poem
+
+        if quiz.quiz_type == "FULL_DICTATION":
+            lines = poem.content.splitlines()
+            first_chars = []
+            for idx, line in enumerate(lines, start=1):
+                line_norm = normalize_poetry_text(line)
+                lead = f"“{line_norm[0]}……”" if line_norm else "……"
+                first_chars.append(f"第{idx}句 {lead}")
+            hint_text = (
+                f"【默写提示 · 《{poem.title}》（{poem.author}）】\n"
+                f"- 体裁与句数：{poem.category}，共 {len(lines)} 句\n"
+                f"- 各句首字：{' / '.join(first_chars)}\n"
+                f"- 请按顺序作答，也可发送“换一题”切换题型。"
+            )
+            return hint_text, poem
+
+        # MEANING quiz hint without spoiling reference answer
+        keywords = [
+            ann.get("word", "")
+            for ann in (poem.annotations or [])
+            if ann.get("word") and ann.get("word") not in quiz.expected_answer
+        ]
+        if not keywords and poem.annotations:
+            keywords = [str(poem.annotations[0].get("word", ""))]
+        keyword_line = (
+            f"- 重点关注字词：{', '.join(k for k in keywords[:3] if k)}\n"
+            if any(keywords)
+            else ""
+        )
+        hint_text = (
+            f"【诗意理解提示 · 《{poem.title}》（{poem.author}）】\n"
+            f"{keyword_line}"
+            f"- 作答方向：结合本诗《{poem.title}》的场景画面与诗人的情感转折用自己的话概括即可。\n"
+            f"- 如需切换题型，可发送“换一题”。"
+        )
+        return hint_text, poem
+
+    def swap_active_quiz(
+        self,
+        db: Session,
+        *,
+        feishu_open_id: str,
+        quiz_type: str | None = None,
+    ) -> QuizSession | None:
+        """Replace an ACTIVE quiz session with a fresh question on the same poem."""
+        user = self.user_repo.get_by_open_id(db, feishu_open_id)
+        if user is None:
+            return None
+        active_quiz = self.quiz_repo.get_active_by_user(db, user.id)
+        if active_quiz is None:
+            return None
+
+        target_type = quiz_type
+        if not target_type:
+            cycle = ("FILL_BLANK", "RELAY", "FULL_DICTATION", "MEANING")
+            if active_quiz.quiz_type in cycle:
+                idx = cycle.index(active_quiz.quiz_type)
+                target_type = cycle[(idx + 1) % len(cycle)]
+            else:
+                target_type = "FILL_BLANK"
+
+        return self.start_quiz(
+            db,
+            feishu_open_id=feishu_open_id,
+            poem_id=active_quiz.poem_id,
+            quiz_type=target_type,
+        )
+
     def _grade_objective(
         self, poem: Poem, quiz: QuizSession, user_answer: str
     ) -> tuple[int, bool, str]:
