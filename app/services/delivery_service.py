@@ -21,6 +21,7 @@ from app.repositories.delivery_repository import DeliveryRepository
 from app.repositories.learning_repository import LearningRepository
 from app.repositories.poem_repository import PoemRepository
 from app.repositories.review_repository import ReviewRepository
+from app.repositories.user_plan_repository import UserPlanRepository
 from app.repositories.user_repository import UserRepository
 from app.services.tts_service import TTSService
 
@@ -65,6 +66,7 @@ class DeliveryService:
         learning_repo: LearningRepository | None = None,
         review_repo: ReviewRepository | None = None,
         tts_service: TTSService | None = None,
+        user_plan_repo: UserPlanRepository | None = None,
     ) -> None:
         self.settings = settings or get_settings()
         self.feishu_client = feishu_client or FeishuClient(settings=self.settings)
@@ -74,6 +76,7 @@ class DeliveryService:
         self.learning_repo = learning_repo or LearningRepository()
         self.review_repo = review_repo or ReviewRepository()
         self.tts_service = tts_service or TTSService(settings=self.settings)
+        self.user_plan_repo = user_plan_repo or UserPlanRepository()
 
     def deliver_daily_poem_for_user(
         self,
@@ -138,12 +141,22 @@ class DeliveryService:
                     delivery_id=existing.id,
                 )
 
-        poem = (
-            self.poem_repo.get_by_id(db, existing.poem_id)
-            if existing is not None
-            else self.poem_repo.get_next_active_from_sequence(db, user.next_sequence_no)
+        plan, _ = self.user_plan_repo.get_or_create_by_user_id(db, user.id)
+        target_count = max(1, plan.daily_push_count)
+        already_sent_today = (
+            plan.last_batch_sent_count if plan.last_batch_date == scheduled_date else 0
         )
-        if poem is None:
+        remaining_count = max(1, target_count - already_sent_today)
+
+        if target_count == 1 and existing is not None:
+            retry_poem = self.poem_repo.get_by_id(db, existing.poem_id)
+            poems_to_send = [retry_poem] if retry_poem is not None else []
+        else:
+            poems_to_send = self.poem_repo.list_active_from_sequence(
+                db, user.next_sequence_no, limit=remaining_count
+            )
+
+        if not poems_to_send:
             return DeliveryUserOutcome(
                 feishu_open_id=user.feishu_open_id,
                 status="SKIPPED",
@@ -153,7 +166,7 @@ class DeliveryService:
         delivery, _ = self.delivery_repo.create_pending_or_get(
             db,
             user_id=user.id,
-            poem_id=poem.id,
+            poem_id=poems_to_send[0].id,
             scheduled_date=scheduled_date,
         )
         delivery.status = "PENDING"
@@ -173,18 +186,60 @@ class DeliveryService:
             for review_rec, review_poem in due_rows
         ]
 
-        card_json = build_daily_poem_card(poem, due_reviews=due_reviews)
-        fallback_text = build_daily_poem_fallback_text(poem, due_reviews=due_reviews)
-        send_res = self.feishu_client.send_card(
-            user.feishu_open_id,
-            card_json,
-            fallback_text=fallback_text,
-        )
+        last_sent_poem = poems_to_send[0]
+        for idx, poem in enumerate(poems_to_send):
+            item_due_reviews = due_reviews if idx == 0 else None
+            card_json = build_daily_poem_card(poem, due_reviews=item_due_reviews)
+            fallback_text = build_daily_poem_fallback_text(
+                poem, due_reviews=item_due_reviews
+            )
+            send_res = self.feishu_client.send_card(
+                user.feishu_open_id,
+                card_json,
+                fallback_text=fallback_text,
+            )
 
-        if send_res.success:
-            delivery.status = "SUCCESS"
-            delivery.push_time = current_utc
-            delivery.error_message = None
+            if not send_res.success:
+                delivery.retry_count += 1
+                delivery.error_message = (
+                    send_res.error_message or "Unknown send failure"
+                )[:1000]
+                if send_res.is_timeout:
+                    delivery.status = "UNCERTAIN"
+                    db.commit()
+                    logger.warning(
+                        "Daily poem delivery timed out (UNCERTAIN): user=%s poem_id=%s seq=%s",
+                        user.feishu_open_id,
+                        poem.id,
+                        poem.sequence_no,
+                    )
+                    return DeliveryUserOutcome(
+                        feishu_open_id=user.feishu_open_id,
+                        status="UNCERTAIN",
+                        reason="TIMEOUT_UNCERTAIN",
+                        poem_id=poem.id,
+                        sequence_no=poem.sequence_no,
+                        delivery_id=delivery.id,
+                    )
+
+                delivery.status = "FAILED"
+                db.commit()
+                logger.error(
+                    "Daily poem delivery failed: user=%s poem_id=%s retries=%s err=%s",
+                    user.feishu_open_id,
+                    poem.id,
+                    delivery.retry_count,
+                    delivery.error_message,
+                )
+                return DeliveryUserOutcome(
+                    feishu_open_id=user.feishu_open_id,
+                    status="FAILED",
+                    reason="SEND_FAILED",
+                    poem_id=poem.id,
+                    sequence_no=poem.sequence_no,
+                    delivery_id=delivery.id,
+                )
+
             self.learning_repo.create_or_get(
                 db,
                 user_id=user.id,
@@ -198,14 +253,9 @@ class DeliveryService:
                 current_poem_id=poem.id,
                 next_sequence_no=poem.sequence_no + 1,
             )
-            db.commit()
-            logger.info(
-                "Daily poem delivered: user=%s poem_id=%s seq=%s date=%s",
-                user.feishu_open_id,
-                poem.id,
-                poem.sequence_no,
-                scheduled_date,
-            )
+            self.user_plan_repo.record_batch_item_sent(db, plan, scheduled_date)
+            last_sent_poem = poem
+
             if self.settings.daily_push_with_audio and self.settings.tts_enabled:
                 try:
                     audio = self.tts_service.get_or_synthesize_poem_audio(
@@ -232,50 +282,26 @@ class DeliveryService:
                         poem.id,
                         exc,
                     )
-            return DeliveryUserOutcome(
-                feishu_open_id=user.feishu_open_id,
-                status="SENT",
-                reason="OK",
-                poem_id=poem.id,
-                sequence_no=poem.sequence_no,
-                delivery_id=delivery.id,
-            )
-
-        delivery.retry_count += 1
-        delivery.error_message = (send_res.error_message or "Unknown send failure")[:1000]
-        if send_res.is_timeout:
-            delivery.status = "UNCERTAIN"
             db.commit()
-            logger.warning(
-                "Daily poem delivery timed out (UNCERTAIN): user=%s poem_id=%s seq=%s",
-                user.feishu_open_id,
-                poem.id,
-                poem.sequence_no,
-            )
-            return DeliveryUserOutcome(
-                feishu_open_id=user.feishu_open_id,
-                status="UNCERTAIN",
-                reason="TIMEOUT_UNCERTAIN",
-                poem_id=poem.id,
-                sequence_no=poem.sequence_no,
-                delivery_id=delivery.id,
-            )
 
-        delivery.status = "FAILED"
+        delivery.status = "SUCCESS"
+        delivery.push_time = current_utc
+        delivery.error_message = None
         db.commit()
-        logger.error(
-            "Daily poem delivery failed: user=%s poem_id=%s retries=%s err=%s",
+        logger.info(
+            "Daily poem delivered: user=%s count=%s last_poem_id=%s last_seq=%s date=%s",
             user.feishu_open_id,
-            poem.id,
-            delivery.retry_count,
-            delivery.error_message,
+            len(poems_to_send),
+            last_sent_poem.id,
+            last_sent_poem.sequence_no,
+            scheduled_date,
         )
         return DeliveryUserOutcome(
             feishu_open_id=user.feishu_open_id,
-            status="FAILED",
-            reason="SEND_FAILED",
-            poem_id=poem.id,
-            sequence_no=poem.sequence_no,
+            status="SENT",
+            reason="OK",
+            poem_id=last_sent_poem.id,
+            sequence_no=last_sent_poem.sequence_no,
             delivery_id=delivery.id,
         )
 

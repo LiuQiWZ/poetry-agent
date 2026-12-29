@@ -9,6 +9,7 @@ from app.models.quiz_session import QuizSession
 from app.models.review import ReviewRecord
 from app.models.review_state import ReviewState
 from app.models.user import User
+from app.models.user_study_plan import UserStudyPlan
 from app.models.weekly_report import WeeklyReportRecord
 
 __all__ = [
@@ -21,5 +22,6 @@ __all__ = [
     "ReviewRecord",
     "ReviewState",
     "User",
+    "UserStudyPlan",
     "WeeklyReportRecord",
 ]

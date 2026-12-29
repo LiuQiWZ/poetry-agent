@@ -6,12 +6,16 @@ from sqlalchemy.orm import Session
 from app.api.deps import resolve_user_open_id
 from app.database.connection import get_db
 from app.schemas.learning import (
+    AdvanceProgressRequest,
+    AdvanceProgressResponse,
     LearningActionRequest,
     LearningHistoryResponse,
     LearningProgressResponse,
     LearningRecordSummary,
     MemorizeResultRequest,
     ReviewListResponse,
+    StudyPlanResponse,
+    StudyPlanUpdateRequest,
     WeeklyReportResponse,
 )
 from app.services.learning_service import LearningService
@@ -69,6 +73,54 @@ def get_weekly_report(
 ) -> WeeklyReportResponse:
     """Return user-isolated weekly study, quiz pass rate, streak, and review summary."""
     return service.get_weekly_report(db, open_id)
+
+
+@router.get("/plan", response_model=StudyPlanResponse, summary="Get customizable study plan")
+def get_study_plan(
+    open_id: str = Depends(resolve_user_open_id),
+    db: Session = Depends(get_db),
+    service: LearningService = Depends(get_learning_service),
+) -> StudyPlanResponse:
+    """Return user-isolated daily push quota, schedule, and remaining days estimate."""
+    return service.get_study_plan(db, open_id)
+
+
+@router.post("/plan", response_model=StudyPlanResponse, summary="Update customizable study plan")
+def update_study_plan(
+    payload: StudyPlanUpdateRequest,
+    header_open_id: str = Depends(resolve_user_open_id),
+    db: Session = Depends(get_db),
+    service: LearningService = Depends(get_learning_service),
+) -> StudyPlanResponse:
+    """Update user's daily push count (1-5), push time, timezone, or push switch."""
+    open_id = _effective_open_id(payload.feishu_open_id, header_open_id)
+    return service.update_study_plan(
+        db,
+        feishu_open_id=open_id,
+        daily_push_count=payload.daily_push_count,
+        push_enabled=payload.push_enabled,
+        push_time=payload.push_time,
+        timezone=payload.timezone,
+    )
+
+
+@router.post("/advance", response_model=AdvanceProgressResponse, summary="Advance or jump mainline study progress")
+def advance_study_progress(
+    payload: AdvanceProgressRequest,
+    header_open_id: str = Depends(resolve_user_open_id),
+    db: Session = Depends(get_db),
+    service: LearningService = Depends(get_learning_service),
+) -> AdvanceProgressResponse:
+    """Skip familiar poems or jump mainline sequence_no to a specific poem."""
+    open_id = _effective_open_id(payload.feishu_open_id, header_open_id)
+    return service.advance_progress(
+        db,
+        feishu_open_id=open_id,
+        skip_count=payload.skip_count,
+        target_sequence_no=payload.target_sequence_no,
+        target_title=payload.target_title,
+        mark_current_mastered=payload.mark_current_mastered,
+    )
 
 
 @router.post("/start", response_model=LearningRecordSummary, summary="Start learning a poem")

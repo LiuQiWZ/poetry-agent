@@ -67,6 +67,7 @@ class LearningProgressResponse(BaseModel):
     pending_review_count: int
     due_review_count: int
     current_streak_days: int = 0
+    daily_push_count: int = 1
     push_enabled: bool
     push_time: str
     timezone: str
@@ -151,3 +152,54 @@ class WeeklyReportResponse(BaseModel):
     due_review_count: int
     focus_reviews: list[WeeklyFocusReviewItem]
     report_text: str
+
+
+class StudyPlanResponse(BaseModel):
+    """User-customizable learning pace and schedule settings."""
+
+    feishu_open_id: str
+    daily_push_count: int
+    push_enabled: bool
+    push_time: str
+    timezone: str
+    current_poem_id: int | None = None
+    current_poem_title: str | None = None
+    next_sequence_no: int
+    total_poems: int
+    remaining_poems: int
+    estimated_days_remaining: int
+
+
+class StudyPlanUpdateRequest(BaseModel):
+    """Request payload for updating user's daily push quota or schedule."""
+
+    feishu_open_id: str | None = Field(default=None, max_length=100)
+    daily_push_count: int | None = Field(default=None, ge=1, le=5)
+    push_enabled: bool | None = None
+    push_time: str | None = Field(default=None, max_length=10)
+    timezone: str | None = Field(default=None, max_length=50)
+
+
+class AdvanceProgressRequest(BaseModel):
+    """Request payload for skipping familiar poems or jumping mainline progress."""
+
+    feishu_open_id: str | None = Field(default=None, max_length=100)
+    skip_count: int | None = Field(default=None, ge=1, le=320)
+    target_sequence_no: int | None = Field(default=None, ge=1)
+    target_title: str | None = Field(default=None, max_length=100)
+    mark_current_mastered: bool = False
+
+
+class AdvanceProgressResponse(BaseModel):
+    """Result after advancing or jumping user's mainline learning progress."""
+
+    feishu_open_id: str
+    previous_sequence_no: int
+    next_sequence_no: int
+    current_poem_id: int | None = None
+    current_poem_title: str | None = None
+    current_poem_author: str | None = None
+    current_poem_sequence_no: int | None = None
+    marked_mastered_title: str | None = None
+    completed_corpus: bool = False
+    message: str

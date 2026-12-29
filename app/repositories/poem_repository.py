@@ -162,6 +162,24 @@ class PoemRepository:
         )
         return db.scalar(stmt)
 
+    def list_active_from_sequence(
+        self, db: Session, sequence_no: int, *, limit: int = 1
+    ) -> list[Poem]:
+        """Fetch up to `limit` active poems starting from `sequence_no` in order."""
+        stmt = (
+            select(Poem)
+            .where(Poem.status == 1, Poem.sequence_no >= sequence_no)
+            .order_by(Poem.sequence_no.asc())
+            .limit(max(1, limit))
+        )
+        return list(db.scalars(stmt).all())
+
+    def get_max_active_sequence_no(self, db: Session) -> int:
+        """Return the highest active sequence_no in the knowledge base (0 if empty)."""
+        stmt = select(func.max(Poem.sequence_no)).where(Poem.status == 1)
+        value = db.execute(stmt).scalar_one()
+        return int(value) if value is not None else 0
+
     def create(self, db: Session, values: dict[str, Any]) -> Poem:
         """Insert a new poem row and flush without committing."""
         poem = Poem(**values)

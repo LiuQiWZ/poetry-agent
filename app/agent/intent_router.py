@@ -22,6 +22,25 @@ class IntentRouter:
     _SWITCH_PLAIN_RE = re.compile(r"^切换到\s*(.+?)[？?。！!]*$")
     _SET_PUSH_TIME_RE = re.compile(r"^(?:设置推送时间|修改推送时间)\s*[:：]?\s*(.*)$")
     _SET_TIMEZONE_RE = re.compile(r"^(?:设置时区|修改时区)\s*[:：]?\s*(.*)$")
+    _SET_PUSH_COUNT_RE = re.compile(
+        r"^(?:设置)?(?:每天|每日)(?:推送|推)(?:数量|诗)?\s*[:：]?\s*([0-9一二两三四五六七八九十]+)\s*首?$"
+    )
+    _SKIP_COUNT_RE = re.compile(
+        r"^(?:跳过|进度往后推|往后推|快进|向后推)\s*([0-9]+)\s*首$"
+    )
+    _JUMP_SEQ_RE = re.compile(
+        r"^(?:设置进度到|进度调到|跳到|跳转到|从)\s*第\s*([0-9]+)\s*首(?:开始)?$"
+    )
+    _JUMP_TITLE_RE = re.compile(
+        r"^(?:设置进度到|进度调到|跳到|跳转到|从)\s*《([^》]+)》(?:开始)?$"
+    )
+    _SKIP_ONE_PATTERNS = frozenset(
+        {"跳过这首", "跳过", "这首已掌握", "我已熟悉", "这首太熟了", "已熟悉这首", "这首会了"}
+    )
+    _LEARN_NEXT_NOW_PATTERNS = frozenset(
+        {"再来一首", "再学一首", "提前学下一首", "提前学习下一首", "推一首新诗", "继续下一首"}
+    )
+    _VIEW_PLAN_PATTERNS = frozenset({"学习计划", "我的学习计划", "查看学习计划", "推送计划"})
     _TODAY_PATTERNS = frozenset(
         {
             "今日学习",
@@ -110,6 +129,55 @@ class IntentRouter:
 
         if normalized in self._RESUME_PATTERNS:
             return RouteResult(intent="RESUME_PUSH", handler_type="deterministic")
+
+        if normalized in self._VIEW_PLAN_PATTERNS:
+            return RouteResult(intent="VIEW_STUDY_PLAN", handler_type="deterministic")
+
+        if normalized in self._SKIP_ONE_PATTERNS:
+            return RouteResult(
+                intent="ADVANCE_PROGRESS",
+                handler_type="deterministic",
+                params={"skip_count": "1", "mark_mastered": "true"},
+            )
+
+        if normalized in self._LEARN_NEXT_NOW_PATTERNS:
+            return RouteResult(
+                intent="ADVANCE_PROGRESS",
+                handler_type="deterministic",
+                params={"skip_count": "1", "mark_mastered": "false"},
+            )
+
+        count_match = self._SET_PUSH_COUNT_RE.match(normalized)
+        if count_match:
+            return RouteResult(
+                intent="SET_DAILY_PUSH_COUNT",
+                handler_type="deterministic",
+                params={"count": count_match.group(1).strip()},
+            )
+
+        skip_match = self._SKIP_COUNT_RE.match(normalized)
+        if skip_match:
+            return RouteResult(
+                intent="ADVANCE_PROGRESS",
+                handler_type="deterministic",
+                params={"skip_count": skip_match.group(1).strip(), "mark_mastered": "false"},
+            )
+
+        jump_seq_match = self._JUMP_SEQ_RE.match(normalized)
+        if jump_seq_match:
+            return RouteResult(
+                intent="ADVANCE_PROGRESS",
+                handler_type="deterministic",
+                params={"target_sequence_no": jump_seq_match.group(1).strip()},
+            )
+
+        jump_title_match = self._JUMP_TITLE_RE.match(normalized)
+        if jump_title_match:
+            return RouteResult(
+                intent="ADVANCE_PROGRESS",
+                handler_type="deterministic",
+                params={"target_title": jump_title_match.group(1).strip()},
+            )
 
         if normalized in self._CANCEL_QUIZ_PATTERNS:
             return RouteResult(intent="CANCEL_QUIZ", handler_type="deterministic")
