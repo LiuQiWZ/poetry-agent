@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
+from typing import TYPE_CHECKING
 from zoneinfo import ZoneInfo
 
 from sqlalchemy import select
@@ -11,11 +12,13 @@ from app.core.config import Settings, get_settings
 from app.core.exceptions import ResourceNotFoundError
 from app.core.logger import get_logger
 from app.database.base import utc_now
-from app.integrations.feishu.client import FeishuClient
 from app.integrations.feishu.message_builder import (
     build_weekly_report_card,
     build_weekly_report_fallback_text,
 )
+
+if TYPE_CHECKING:
+    from app.integrations.feishu.client import FeishuClient
 from app.models.conversation import Conversation
 from app.models.learning import LearningRecord
 from app.models.poem import Poem
@@ -98,7 +101,7 @@ class WeeklyReportService:
     def __init__(
         self,
         *,
-        feishu_client: FeishuClient | None = None,
+        feishu_client: "FeishuClient | None" = None,
         settings: Settings | None = None,
         user_repo: UserRepository | None = None,
         learning_repo: LearningRepository | None = None,
@@ -106,7 +109,12 @@ class WeeklyReportService:
         weekly_report_repo: WeeklyReportRepository | None = None,
     ) -> None:
         self.settings = settings or get_settings()
-        self.feishu_client = feishu_client or FeishuClient(settings=self.settings)
+        if feishu_client is not None:
+            self.feishu_client = feishu_client
+        else:
+            from app.integrations.feishu.client import FeishuClient
+
+            self.feishu_client = FeishuClient(settings=self.settings)
         self.user_repo = user_repo or UserRepository()
         self.learning_repo = learning_repo or LearningRepository()
         self.review_repo = review_repo or ReviewRepository()

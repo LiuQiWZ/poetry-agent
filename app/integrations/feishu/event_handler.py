@@ -4,14 +4,13 @@ import asyncio
 import threading
 from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import lark_oapi as lark
 import lark_oapi.ws.client as lark_ws_client_module
 from lark_oapi.api.im.v1 import P2ImMessageReceiveV1
 from sqlalchemy.orm import Session
 
-from app.agent.poetry_agent import PoetryAgent
 from app.core.config import Settings, get_settings
 from app.core.logger import get_logger
 from app.database.connection import SessionLocal
@@ -21,6 +20,9 @@ from app.integrations.tts.base import TTSClientError
 from app.repositories.processed_event_repository import ProcessedEventRepository
 from app.repositories.user_repository import UserRepository
 from app.services.tts_service import TTSService
+
+if TYPE_CHECKING:
+    from app.agent.poetry_agent import PoetryAgent
 
 logger = get_logger(__name__)
 
@@ -36,7 +38,7 @@ class FeishuEventHandler:
         self,
         *,
         feishu_client: FeishuClient | None = None,
-        agent: PoetryAgent | None = None,
+        agent: "PoetryAgent | None" = None,
         session_factory: Callable[[], Session] = SessionLocal,
         event_repo: ProcessedEventRepository | None = None,
         user_repo: UserRepository | None = None,
@@ -44,7 +46,12 @@ class FeishuEventHandler:
         max_workers: int = 4,
     ) -> None:
         self.feishu_client = feishu_client or FeishuClient()
-        self.agent = agent or PoetryAgent()
+        if agent is not None:
+            self.agent = agent
+        else:
+            from app.agent.poetry_agent import PoetryAgent
+
+            self.agent = PoetryAgent()
         self.session_factory = session_factory
         self.event_repo = event_repo or ProcessedEventRepository()
         self.user_repo = user_repo or UserRepository()
